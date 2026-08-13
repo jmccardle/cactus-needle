@@ -16,10 +16,50 @@ A Pallas kernel is the right tool precisely because the work is tiny: all 20
 iterations run in registers on 16 floats and the whole thing is one launch. 540
 launches per token collapse to 27.
 
-Environment note (`GPU_PORT_NOTES.md`): `pl.pallas_call` defaults to Mosaic GPU, which
-emits Hopper TMA (`cp.async.bulk`) and dies on SM 8.9 with "not supported on sm_89".
-jaxlib 0.10.2 has no `backend=` kwarg -- selecting Triton is done by passing
-`plgpu.CompilerParams`, which is why every call below carries `compiler_params`.
+Backend selection on SM 8.9 (re-verified against installed jax 0.10.2)
+---------------------------------------------------------------------
+`JAX_PALLAS_USE_MOSAIC_GPU` defaults to **True**, so a bare `pl.pallas_call` goes to
+Mosaic GPU, which cannot compile this kernel on this card. The actual error is a
+warpgroup-granularity constraint, not the TMA rejection recorded earlier:
+
+    Only copies transferring a number of bytes divisible by the warpgroup size are
+    supported. Got bytes=64
+
+64 bytes is one 4x4 f32 tile. Mosaic GPU is built around Hopper warpgroup semantics and
+a tile this small does not divide evenly, so the failure is structural for our shape
+rather than a missing Ada instruction.
+
+Two ways to reach Triton; this file uses the first because it is local to the call:
+
+  1. pass `plgpu.CompilerParams(...)` -- `pallas_call`'s lowering dispatches directly on
+     the params *type* before it ever consults the config flag.
+  2. set `JAX_PALLAS_USE_MOSAIC_GPU=0` -- selects Triton process-wide.
+
+Contrary to the "Triton is best-effort / not recommended" guidance circulating for newer
+JAX: in **0.10.2**, the version this project is pinned to, the only registered Pallas
+deprecations are `jax-pallas-call-mgpu` and `jax-pallas-mgpu-shapes-types` -- both
+Mosaic. There is no deprecation on the Triton backend, and it is `pl.pallas_call` +
+*Mosaic* that warns ("migrate to plgpu.kernel"). Re-check this before upgrading jax.
+
+The ptxas cliff -- the one real low-level trap here
+---------------------------------------------------
+The 20 iterations are a Python loop, so the kernel body is fully unrolled and the basic
+block grows with `block`. ptxas (invoked `-arch sm_89 --warn-on-spills`) degrades
+superlinearly:
+
+    block      1     2     4     8    16    32    256
+    compile  0.3s  0.3s  0.3s  0.6s  1.3s  5.3s  7m40s
+    speedup  2.0x  2.1x  2.0x  2.1x  1.4x  0.7x  0.07x   (n=256, vs the XLA form)
+
+Runtime collapses at the same point the compile does, which reads as register spilling.
+`block=1` is the shipped default and is within ~5% of the best block at every shape the
+model uses (n = B*S per layer: 1 at batch-1 decode, 256 at B=256, 512 at prefill S=512).
+Numerics are unaffected -- max |diff| vs the XLA form is 1.8e-07..3.6e-07 f32 at *every*
+block size, so there is no correctness cliff, only a compile-time one.
+
+This matters much more for a fused attention kernel than it did here: that body is
+genuinely large, and raw Triton would not dodge it -- Pallas-Triton and hand-written
+Triton lower through the same Triton compiler to the same ptxas.
 """
 import functools
 

@@ -695,3 +695,67 @@ Prefill was already past target and is now 1.5x past it. Batch throughput has pa
 1's 21,635 anchor. **Batch 1 has not moved and will not move on bytes** — it is launch-bound,
 and the remaining item that addresses it is fused attention (0.899 ms/token, 38.7%), on the
 way to one kernel per layer.
+
+---
+
+## Pallas on SM 8.9 — is the backend choice a problem? (audit, prompted by upstream guidance)
+
+Guidance circulating for newer JAX says Pallas now lowers to Mosaic GPU, that Mosaic targets
+Hopper and newer, and that the Triton GPU backend is best-effort and not recommended for new
+use — which would leave Ada (SM 8.9) served only by the deprecated path. Checked against the
+installed toolchain rather than the release notes.
+
+**On jax/jaxlib 0.10.2, the version this project is pinned to, it is the other way round.**
+The only registered Pallas deprecations are `jax-pallas-call-mgpu` and
+`jax-pallas-mgpu-shapes-types` — both **Mosaic**. `pl.pallas_call` + Mosaic emits "Using
+``pl.pallas_call`` for Mosaic GPU kernels is deprecated … migrate to ``plgpu.kernel``".
+There is **no** deprecation notice anywhere on the Triton backend. Re-check on upgrade; the
+guidance may well be true of a later JAX, but it does not describe what is installed.
+
+Confirmed true: `JAX_PALLAS_USE_MOSAIC_GPU` defaults to `True`, so a bare `pl.pallas_call`
+does go to Mosaic, and Mosaic **cannot compile our kernel on this card**. The previously
+recorded error was wrong, though — it is not the TMA rejection:
+
+    Only copies transferring a number of bytes divisible by the warpgroup size are
+    supported. Got bytes=64
+
+64 bytes is one 4x4 f32 tile. This is Hopper warpgroup granularity, structural for our tile
+size rather than a missing Ada instruction. Second escape hatch found and recorded:
+`JAX_PALLAS_USE_MOSAIC_GPU=0` selects Triton process-wide, independently of
+`compiler_params`.
+
+### The kernel itself is healthy; the toolchain has one landmine
+
+Max |diff| against the XLA form is **1.8e-07..3.6e-07 f32 at every block size and every n** —
+no correctness cliff, nothing Ada-specific. The gate divergence recorded for the `pallas` arm
+is reduction order, consistent with this.
+
+The real problem is ptxas, not Pallas. The 20 Sinkhorn iterations are a Python loop, so the
+body is fully unrolled and grows with `block`:
+
+| block | 1 | 2 | 4 | 8 | 16 | 32 | 256 |
+|---|---|---|---|---|---|---|---|
+| compile | 0.3 s | 0.3 s | 0.3 s | 0.6 s | 1.3 s | 5.3 s | **7 m 40 s** |
+| speedup (n=256) | 2.03x | 2.13x | 1.95x | 2.05x | 1.43x | 0.69x | 0.07x |
+| speedup (n=4096) | 2.76x | 2.93x | 3.04x | 2.96x | 2.13x | 1.02x | — |
+
+Superlinear compile blowup and a runtime collapse at the same point — register spilling
+(ptxas runs `--warn-on-spills`). We ship `block=1` so we never hit it, and `block=1` is within
+~5% of the best block at every shape the model uses (n = B*S per layer: 1 at batch-1 decode,
+256 at B=256, 512 at prefill S=512). Tuning `block` is worth 5-10% of a kernel that is 28.5%
+of the step — not worth spending the compile budget on.
+
+### What this means for Stage 6 (fused attention)
+
+- **No reason to move the Sinkhorn kernel.** It works, it is numerically clean, and it is
+  already 2-3x over the XLA form standalone.
+- **Raw Triton would not dodge the ptxas cliff.** Pallas-Triton and hand-written Triton lower
+  through the same Triton compiler to the same `ptxas -arch sm_89`. The cliff is a property of
+  a large unrolled body on this card, not of Pallas.
+- **Raw Triton is a real new dependency here.** The `triton` pip package and torch are *not*
+  installed; jaxlib bundles its own Triton MLIR (`_triton_ext.so`, `jax_cuda12_plugin/_triton.so`)
+  with no torch. The plan explicitly rejected dragging torch in for `fast-hadamard-transform`,
+  and the same objection applies. Pallas-Triton is the already-working path.
+- **The thing to actually watch** when writing fused attention is body size: keep the
+  sequential loop as a Pallas/Triton `for` over blocks rather than a Python unroll, or ptxas
+  compile time becomes the bottleneck long before runtime does.
