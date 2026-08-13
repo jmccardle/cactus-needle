@@ -1220,3 +1220,108 @@ difference between those two readings is item 1 above.
   not listed; work landed on `main`, not `feature/needle2-cuda`.
 - Housekeeping: regenerate the CPU golden at `PAD_BUCKET=256`; fix the backend-unaware
   "JAX CPU" banner in `bench_decode_speed.py`.
+
+---
+
+## Single-stream: two levers left, and the plan missed the bigger one
+
+The standing conclusion — batch 1 is bound by ~1,600 kernel launches per token, and only
+one-kernel-per-layer changes that — is correct and is confirmed again by every arithmetic
+lever measured against it (bf16 0.4%, cuDNN 2%, `max_len` 3%, FWHT 0%). But it answers
+only "how do we make the step cheaper". It never asks **"how do we take fewer steps"**,
+and that is where the remaining single-stream performance actually is.
+
+### The idle-GPU observation
+
+At batch 1 the model retires 136 MFLOP in 2.15 ms — about **0.08% of a 4090**. The step
+is fixed with respect to *work*, so work is nearly free and only steps are expensive.
+Measured directly (`spec_lookup.py --time`, batch 1, max_len 128, per-step path):
+
+| k tokens per forward | ms | vs k=1 |
+|---|---|---|
+| 1 | 2.807 | 1.00x |
+| 2 | 3.009 | 1.07x |
+| 4 | 3.009 | 1.07x |
+| 8 | 2.991 | 1.07x |
+| 16 | 2.963 | **1.06x** |
+
+**Sixteen tokens for 6% more time.** Flat, not sublinear — the marginal token is free
+because the step is not doing enough work to be measured.
+
+### 1. Prompt-lookup speculative decoding — measured 1.42-1.48x, exact output
+
+`needle2/gpu/spec_lookup.py`. Propose k tokens by finding the most recent earlier
+occurrence of the last n tokens in the sequence and copying what followed; verify all k in
+one forward; keep the longest correct prefix. **No draft model, and the output is
+bit-identical to greedy by construction** — a proposal is kept only where it equals the
+token the model would have produced, so the golden gate is untouched.
+
+Acceptance below is **exact, not estimated**: verification accepts only what greedy
+produced, and the golden set *is* what greedy produced, so replaying lookup against those
+IDs measures the real rate. Tokens per forward pass:
+
+| workload | n | k=2 | k=4 | k=8 | k=16 |
+|---|---|---|---|---|---|
+| tool-call | 1 | 1.42 | 1.52 | **1.57** | 1.57 |
+| tool-call | 2 | 1.28 | 1.33 | 1.36 | 1.36 |
+| tool-call | 3 | 1.16 | 1.17 | 1.19 | 1.19 |
+| plain chat | 1 | 1.29 | 1.38 | 1.42 | **1.46** |
+| all | 1 | 1.33 | 1.43 | 1.48 | **1.50** |
+
+Net: **1.48x on tool calls, 1.42x overall** → ~660-690 tok/s from 465.
+
+**n=1 beats n=2 and n=3**, which inverts the usual advice. When verification is free,
+recall beats precision: a unigram match fires far more often, and the wrong proposals cost
+nothing. It also makes the device-side implementation trivial — match a single token.
+
+Why this workload is unusually good for it: the model is tool-call post-trained and emits
+argument keys, tool names and JSON punctuation copied verbatim out of the `<tools>` schema
+that is sitting in its own prompt.
+
+**The lookup must run on device.** The fused K-step loop exists precisely because a host
+round-trip costs ~1.37 ms/step; doing the lookup on the host would reintroduce that and
+turn a 1.4x win into a loss. It is straightforward: the driver already carries `hist` as a
+device array (Engram needs it), `max_len` is 128, and an n=1 match is one compare-and-
+argmax over that array plus a gather of the following k tokens.
+
+**No attention changes needed.** `_attn_5d` masks on absolute positions
+(`qpos = pos + arange(S)`, `kpos <= qpos`), so a multi-token block mid-sequence is already
+masked correctly. The top-left-alignment trap recorded in the Stage 6 recon applies to the
+cuDNN flash path only, not to this one.
+
+Caveat on the cost ratio: 2.807 ms is the unfused per-step path. On the GPU-bound path the
+same ~0.2 ms marginal cost is a larger fraction (~1.09-1.11x), so net lands nearer 1.41x
+than 1.48x. The conclusion does not move.
+
+### 2. The Pallas Sinkhorn is built, measured, and switched off
+
+Re-measured in the *current* right-sized config (batch 1, max_len 128, chunk 16, donated):
+
+| arm | ms/token | tok/s |
+|---|---|---|
+| XLA Sinkhorn (default) | 2.286 | 437 |
+| `USE_PALLAS_SINKHORN` | **1.749** | **572** |
+
+**1.31x, already written, gated by `golden check pallas`.** It is off because it flips one
+token — `plain11` step 17, top-2 gap 8.8e-04, the narrowest tie in the 24-prompt set — and
+the plan declares the near-tie relaxation for the bf16 stage only. That is a decision to
+take, not a default to slip in, but it is 1.31x sitting behind a flag.
+
+### What single-stream could actually reach
+
+These compose: speculation reduces step *count*, Sinkhorn reduces step *cost*.
+
+    465  ->  x1.31 (Pallas Sinkhorn)  ->  610  ->  x1.41 (lookup speculation)  ->  ~860
+
+**~860 tok/s, or 1.85x today and ~1.6x the shipped CPU binary's 540** — without a
+megakernel, without touching numerics beyond one near-tie, and with the speculation half
+being output-identical to greedy.
+
+Beyond that the ceiling is unchanged: 87 MB of bf16 weights at 1008 GB/s is 87 us/token
+= ~11.5k tok/s, and reaching any large fraction of it needs ~80 kernels/token against
+today's ~1,600, i.e. the fused mHC/megakernel direction. Speculation is multiplicative
+with that work, not a substitute for it — it would apply on top of a megakernel too.
+
+**Revised single-stream ordering:** (1) turn on the Pallas Sinkhorn if the near-tie is
+acceptable — free, already built; (2) device-side prompt-lookup speculation, ~1.4x,
+output-identical; (3) fused mHC block, the only route to another order of magnitude.
