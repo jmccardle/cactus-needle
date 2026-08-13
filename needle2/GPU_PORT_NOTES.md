@@ -531,3 +531,18 @@ and masks, so the score tensor is `(B, KV, reps, S, max_len)` and grows with the
 rather than with the valid prefix. Longer sequences partly recover on tok/s terms
 (S=1024 37,784; S=2048 44,364) because S grows into the cost, but the waste is real at
 every point. This is the plan's Stage 5 and it is now measured rather than argued.
+
+**Matmul precision is a dead lever for prefill (null result, recorded so it is not
+retried).** `jax_default_matmul_precision=tensorfloat32` at `max_len=4096`:
+
+| S | default | tensorfloat32 |
+|---|---|---|
+| 512 | 33,233 | 31,351 |
+| 1024 | 37,784 | 37,431 |
+| 2048 | 44,364 | 43,734 |
+
+No difference beyond noise (marginally worse, and 3x the compile time). Consistent with
+prefill running at 2.9-3.9 TFLOP/s against an 82 TFLOP/s f32 peak: tensor cores are not
+the constraint, so making them faster changes nothing. The prefill levers are cache
+sizing and traffic, not FLOP rate — which also means bf16 would help prefill for its
+bandwidth, not its tensor-core throughput.
