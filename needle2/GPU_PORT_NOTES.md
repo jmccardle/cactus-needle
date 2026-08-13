@@ -149,3 +149,203 @@ token-ID equality with first-divergence reporting.
 
 Note the model is heavily tool-call post-trained: even plain prompts decode into `<think>` +
 tool-call reasoning. That is the reference's true behaviour and is what the port must reproduce.
+
+**Golden sets are per-backend, and the prefill pad length is part of the gate.** Two things
+were learned the hard way:
+
+1. *CPU vs GPU split on one near-tie.* Reference on GPU f32 scores 23/24 against the CPU-built
+   golden, diverging on `plain01` at step 24. Measured top-2 relative gap there: **5.7e-03,
+   the smallest gap in that entire generation** (neighbouring steps 20-45; steps 26-27 diverge
+   only as downstream trajectory drift). That is a coin flip resolved differently by two
+   reduction orders, the same class of flip `GPU_NOTES.md` recorded for Needle 1 — not a defect.
+   Rather than smear this into a fuzzy tolerance that would also hide real bugs, each backend
+   gets its own golden file and is gated **exactly**.
+2. *Padding changes results at near-ties.* Building the CPU golden with buckets
+   `(128, 256, 384)` and the GPU golden with `(256, 384)` sent a 32-token prompt to different
+   pad lengths, changing the shapes XLA reduces over and flipping a tie on `plain11` — a
+   spurious "divergence" with nothing to do with the code under test. `PAD_BUCKET = 256` is now
+   fixed and single-valued (longest golden prompt is 215 tokens).
+
+---
+
+## Stage 2 — scan over layers + in-place KV carry (done)
+
+`needle2/gpu/model.py::forward_scan`, drop-in for `_forward_cached`:
+
+- `lax.scan` over the 27 layers. Every per-layer weight already carries a leading `L=27` axis
+  (training used `nn.scan`), so the reference's `[i]` indexing was taking apart a stack that was
+  already in scan form.
+- One 5-D `(L,B,KV,ML,hd)` KV cache carried through the scan, written with a 5-D
+  `dynamic_update_slice` at `(i,0,0,pos,0)` — replacing `jnp.stack(new_k)` (`decode.py:244`),
+  which rebuilt the whole cache array every step.
+- Engram as a zero-padded `(L,B,S,C)` scan input instead of a branch on `i in (2,15)`. Correct
+  by construction: at a non-site layer `_rms_unit(0)=0`, the gate einsum is 0,
+  `alpha=sigmoid(0)=0.5`, `bx = u + 0.5*0 = u`. One scan body, one compile, one command buffer.
+
+Measured (4090, f32, batch 1, `max_len=320`, pad 128):
+
+| | compile | step ms | tok/s |
+|---|---|---|---|
+| reference | 43.0 s | 7.81 | 128 |
+| **scan** | **2.5 s** | **4.32** | **231** |
+
+**1.81x on step time, 17x on compile.** Gate: reference 24/24 and scan 24/24 against the GPU
+golden — identical token IDs, so the speedup costs nothing in behaviour.
+
+231 tok/s is still 2.3x below the shipped CPU binary's 540. Batch is where this is meant to pay.
+
+---
+
+## Stage 3 — batched throughput (in progress)
+
+`needle2/gpu/bench_batched.py`, f32, `max_len=320`, prompt 15 tok, 32 timed steps after 3 warm,
+on-device argmax, issued tok/s (every stream runs every step):
+
+| batch | reference tok/s | scan tok/s | scan speedup | scan step ms |
+|---|---|---|---|---|
+| 1 | 131 | **255** | 1.94x | 3.93 |
+| 8 | 789 | **1,582** | 2.01x | 5.06 |
+| 32 | 2,687 | **4,438** | 1.65x | 7.21 |
+| 64 | 4,148 | **6,029** | 1.45x | 10.62 |
+| 128 | 4,142 | **7,155** | 1.73x | 17.89 |
+| 256 | OOM | OOM | — | — |
+
+**7,155 tok/s at B=128 — 13x the shipped CPU binary (540), 53x the batch-1 GPU reference.**
+The reference arm plateaus hard (4,148 → 4,142 from B=64 to B=128) while scan keeps climbing;
+its compile time also grows with batch (42.7 s → 103.7 s) where scan stays flat (2.7 → 5.3 s).
+
+Two flaws in this run, both mine:
+
+1. **I violated the harness rule from the plan — one fresh process per config.** Both arms ran
+   in one process, so `peak_bytes_in_use` is a process-lifetime peak (it reports 9,788 MB even
+   for scan at B=1, inherited from the reference arm) and is **not usable per-row**. Allocator
+   fragmentation from the reference arm also contributed to the B=256 OOM.
+2. **No buffer donation.** `Decoder` gained a `donate=` option (donating the two cache arguments)
+   but this sweep did not use it, so the old and new caches are live simultaneously.
+
+B=256 OOM'd asking for 6.27 GiB (reference) / 2.11 GiB (scan). Re-running per-config in fresh
+processes with donation.
+
+## Stage 3b — Where the batch-1 step actually goes
+
+Motivating question: a 43.63M model was running at 232 tok/s while well-optimised 3B
+models reach comparable single-stream rates. That gap is real and it is not the model.
+
+### The first attribution run was wrong, and the way it was wrong is the finding
+
+`ablate_gpu.py` on the per-step driver said *nothing costs anything*: removing all 27
+attention blocks moved the step 0.4%, removing Sinkhorn entirely made it **slower**, and
+the iteration sweep was not even monotonic. Noise floor ±0.4 ms on a 4.3 ms step.
+
+That table is not evidence that the model is free. It is evidence that the *driver* was
+host-bound, so GPU savings had nowhere to show up. `probe_b1.py` decomposes it:
+
+| arm | ms/token | tok/s | what it isolates |
+|---|---|---|---|
+| `host_arrays` (the shipped `time_steps` path) | 4.93 | 203 | — |
+| `device_res` | 3.90 | 257 | **1.03 ms** = 3 host->device transfers/token |
+| `frozen` | 4.01 | 249 | bookkeeping is free |
+| `fused` (K=64 steps in one jit) | 2.42 | 413 | **1.37 ms** = per-step host round-trip |
+
+`jnp.asarray(hist/hv/kvalid)` rebuilt from numpy every step costs 21% of the step, and
+per-token host dispatch costs another 28%. **Half the batch-1 step was never on the GPU.**
+
+Lesson, and it generalises: *ablate on the arm where the resource you are attributing is
+the binding one.* A cost attribution taken on a host-bound driver measures nothing.
+
+### Command buffers were never the lever, and the earlier measurement was invalid
+
+Stage 1 recorded command buffers as a 1.55x regression. That measurement is void:
+
+- `command_buffer` appears **0 times** in the optimized HLO — but in this XLA build the
+  conversion is a *thunk-level* pass, not an HLO pass, so grepping HLO was the wrong check.
+  (`xla_gpu_experimental_enable_command_buffer_on_thunks` is `Unknown flag` here; it is a
+  leftover string in the binary, not a usable option.)
+- nsys ground truth on the **default** config: **5,407 `cuGraphLaunch` vs 3,721
+  `cuLaunchKernel`**. CUDA graphs are already on by default, one graph per layer body,
+  ~27 graph launches per token.
+
+So the Stage 1 A/B was adding command-buffer *types* to an already-graphed baseline. There
+is no untapped 3-5x here. Close this item.
+
+### The real cost, from nsys (`--cuda-graph-trace=node`)
+
+**~2,100 kernel launches per token at a 1.55 us mean duration.** The GPU is busy, but busy
+paying fixed per-kernel cost on work that does not fill a kernel. Top two by instance count
+are `input_reduce_fusion_19` (46,656) and `input_reduce_subtract_fusion_16` (44,064) —
+together **45% of all launches**, ~1 us each. Those are logsumexp reductions: Sinkhorn.
+
+Re-running attribution on the **fused** (GPU-bound) arm, the table is monotonic and clean:
+
+| component | ms/token | share of 2.482 ms |
+|---|---|---|
+| **Sinkhorn** | **0.934** | **37.6%** |
+| all 27 attention blocks | 0.778 | 31.3% |
+| Hadamard MLP | 0.109 | 4.4% |
+| Engram | 0.026 | 1.1% |
+| everything else (mHC einsums, norms, embed, lm_head) | ~0.635 | ~25.6% |
+
+Linear in iteration count at **47.5 us per Sinkhorn iteration** = 54 kernels at ~0.9 us.
+
+**A 4x4 matrix normalisation with essentially zero FLOPs is the most expensive component
+in the model — more than all 27 attention blocks combined.** The cost is structural:
+`logsumexp` over a length-4 axis lowers to an HLO *reduce*, a fusion boundary, so
+20 iters x 2 axes x 27 layers = 1,080 kernels per token to process 16 floats.
+
+This is the GPU-backend answer to the CPU-backend claim that "Sinkhorn is 0.4%". It also
+retroactively explains the CPU reference: the same 1,080-op chain, cheap per op, is why
+ablating the entire transformer block moved that step <1% too.
+
+### Landed: `_sinkhorn_unrolled`
+
+Same algorithm, same fixed point; the length-4 reductions written as four explicit slices
+so every op stays elementwise and XLA fuses the chain. **Gated 24/24 exact.** Worth 13.4%.
+
+Rejected on the gate, not on the clock: the **linear domain** (exp once, then divide by
+sums) measured a larger 18% win but **fails outright** — trained `b_res` is large enough
+that `exp` overflows to inf and the first normalisation yields NaN. It diverged at step 0
+on multiple prompts. The log domain is load-bearing. Timing arms are not candidate
+implementations until they pass the gate.
+
+### The gate is nondeterministic across processes — pin autotune
+
+Chasing an apparent 23/24 regression: base scan gave **23/24 twice, then 24/24 twice**,
+same prompt (`plain11`), same step (17). Nothing in the model changed. Cause is XLA GEMM
+**autotuning**, which selects algorithms by measured timing and so varies run to run,
+flipping a near-tie.
+
+`plain11` step 17 is a genuine near-tie, and a ~1-in-24 flake rate means any future
+"regression" to 23/24 could be noise. **Run the gate with
+`XLA_FLAGS=--xla_gpu_autotune_level=0`** — verified 24/24 three consecutive times. Without
+this pin the gate cannot distinguish a real regression from algorithm selection.
+
+### Batch-1 standing
+
+| | ms/token | tok/s | vs CPU binary (540) |
+|---|---|---|---|
+| Stage 2 baseline | 4.32 | 231 | 0.43x |
+| + unrolled Sinkhorn | 3.85 | 260 | 0.48x |
+| + fused K-step decode | **2.08** | **482** | **0.89x** |
+
+**2.08x over Stage 2**, and batch-1 is now within 11% of the shipped CPU binary.
+
+### What it would take to reach ~8k tok/s single-stream
+
+Roofline: 43.63M params at bf16 = 87 MB, /1008 GB/s = **87 us/token = ~11.5k tok/s**. So
+8k tok/s is ~75% of the weight-bandwidth roofline — the right order of magnitude, not
+fantasy. But 8k tok/s is 125 us/token, and at the measured ~1.55 us per kernel that is a
+budget of **~80 kernels per token**. We are at ~2,100.
+
+The binding constraint is kernel *count*, not FLOPs, not bandwidth, not launch latency
+(already graphed). XLA will not fuse across the reduce boundaries and control flow that
+produce those 2,100. Getting to ~80 means expressing a layer as a handful of Pallas
+kernels — a fused mHC+Sinkhorn block and a fused attention+MLP block — i.e. the megakernel
+direction, which is Stage 6 with a much sharper target than "measurement-gated maybe".
+
+Ordered by measured value:
+1. **Productise the fused K-step decode loop** into the driver (1.74x, already measured,
+   no numerics change). Currently only in `probe_b1.py`.
+2. **Fused Pallas Sinkhorn** — 20 iterations on a 4x4 in registers, one kernel. Ceiling is
+   the full 0.934 ms; `sink0` measured 1.547 ms/token = 646 tok/s.
+3. **bf16** — halves the 87 MB and unlocks the cuDNN flash path for prefill.
+4. **Fused attention** (0.778 ms) once Sinkhorn is gone.

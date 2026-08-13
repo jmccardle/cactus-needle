@@ -30,13 +30,48 @@ structural changes, none of which alter the model:
 Attention is re-derived here rather than reusing `_attn_cached` only because the cache is
 5-D; the arithmetic is line-for-line the reference's non-flash branch.
 """
+import functools
 import math
 
 import jax
 import jax.numpy as jnp
 
 from needle.model import decode as nd
-from needle.model.architecture import apply_rope, _rms_unit, _sinkhorn
+from needle.model.architecture import apply_rope, _rms_unit, _sinkhorn  # noqa: F401
+
+
+def _sinkhorn_unrolled(logits, iters=20):
+    """Sinkhorn-Knopp on a 4x4, with the length-4 reductions spelled out elementwise.
+
+    Measured (batch 1, fused decode loop, GPU): the reference's log-domain form is
+    **37.6% of the whole step** -- 0.934 ms of 2.482 ms, more than all 27 attention
+    blocks combined -- despite doing essentially no arithmetic. The cost is structural,
+    not numerical: `jax.nn.logsumexp` over a length-4 axis lowers to an HLO *reduce*,
+    which is a fusion boundary, so each of the 20 iterations x 2 axes x 27 layers emits
+    its own ~1 us kernel. That is 1,080 kernel launches per token for 16 floats of work.
+    The nsys trace shows it directly: `input_reduce_fusion_19` and
+    `input_reduce_subtract_fusion_16` are 45% of all launches at ~1 us each.
+
+    Writing the same arithmetic over four explicit slices keeps every op elementwise, so
+    XLA can fuse the whole chain. Identical algorithm, identical fixed point -- only the
+    lowering changes. Gated token-exact at 24/24 twice against `golden_tokens_gpu.json`.
+    Worth 13.4% of the batch-1 step.
+
+    Rejected alternative: the linear domain (exp once, then divide by sums) measured
+    18% but *fails* the gate outright -- trained `b_res` is large enough that `exp`
+    overflows to inf and the first normalisation yields NaN. The log domain is
+    load-bearing; that arm diverged at step 0 on multiple prompts.
+    """
+    def lse(t, axis):
+        parts = [jax.lax.index_in_dim(t, j, axis, keepdims=True) for j in range(4)]
+        m = functools.reduce(jnp.maximum, parts)
+        return m + jnp.log(sum(jnp.exp(p - m) for p in parts))
+
+    log_K = logits
+    for _ in range(iters):
+        log_K = log_K - lse(log_K, -1)
+        log_K = log_K - lse(log_K, -2)
+    return jnp.exp(log_K)
 
 
 def stacked_layer_params(params):
@@ -152,7 +187,7 @@ def forward_scan(params, cfg, tokens, k_cache, v_cache, pos, cos, sin, key_valid
         y = y - u
         hpost = 2 * jax.nn.sigmoid(a_post * (nx @ phi_post) + b_post + post_off)
         res = nx @ phi_res
-        hres = _sinkhorn(a_res * res.reshape(B, S, n, n) + b_res)
+        hres = _sinkhorn_unrolled(a_res * res.reshape(B, S, n, n) + b_res)
         x = (jnp.einsum("btij,btjc->btic", hres, x)
              + hpost[..., None] * y[:, :, None, :])
         return (x, kc, vc), None

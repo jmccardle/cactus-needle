@@ -73,7 +73,14 @@ class Decoder:
                            donate_argnums=(3, 4) if donate else ())
 
     def _empty_cache(self, batch=1):
-        return nd.init_kv_cache(self.config, batch, self.max_len)
+        k, v = nd.init_kv_cache(self.config, batch, self.max_len)
+        # `init_kv_cache` does `z = zeros(...); return z, z` -- the SAME array twice.
+        # Harmless while both are read-only inputs, but donation then tries to donate one
+        # buffer for two arguments and XLA rejects it ("Attempt to donate the same buffer
+        # twice"). Give K and V their own storage.
+        if self.donate and k is v:
+            v = jnp.zeros_like(k)
+        return k, v
 
     def greedy(self, prompt_ids, max_new=96):
         """Greedy decode. Returns the generated token ids (EOS included if emitted)."""
