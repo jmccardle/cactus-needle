@@ -8,6 +8,7 @@ Usage:
     python run_forward.py "What is the capital of France?" [--max 32]
 """
 import argparse
+import pathlib
 import struct
 import sys
 
@@ -31,8 +32,13 @@ def chat_prompt(query, system=None):
     return pre + f"{IM_START}user\n{query}{IM_END}\n{IM_START}assistant\n"
 
 
-def load_all(path="../needle"):
-    c = build_params.load_container(path)
+# The shipped binary carries the weight blob in .rodata. Resolve it relative to this
+# file, not the cwd, so callers can run from anywhere (e.g. `-m needle2.gpu.golden`).
+DEFAULT_CONTAINER = str(pathlib.Path(__file__).resolve().parent.parent / "needle")
+
+
+def load_all(path=None):
+    c = build_params.load_container(path or DEFAULT_CONTAINER)
     params, cfg, T = build_params.build(c)
     tok = RefTokenizer(parse_tokenizer_blob(T["tokenizer"]))
     config = build_params.make_config(cfg)
