@@ -3,6 +3,8 @@
  "backend": "gpu",
  "arm": "reference",
  "dtype": "float32",
+ "pad": 256,
+ "max_len": 512,
  "cases": {
   "tool00": {
    "prompt": "<tools>[{\"name\":\"get_capital\",\"description\":\"Get the capital city of a country\",\"parameters\":{\"type\":\"object\",\"properties\":{\"country\":{\"type\":\"string\",\"description\":\"The country name\"}},\"required\":[\"country\"]}},{\"name\":\"convert_currency\",\"description\":\"Convert an amount between currencies\",\"parameters\":{\"type\":\"object\",\"properties\":{\"amount\":{\"type\":\"number\"},\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"amount\",\"from\",\"to\"]}},{\"name\":\"set_timer\",\"description\":\"Set a countdown timer\",\"parameters\":{\"type\":\"object\",\"properties\":{\"hours\":{\"type\":\"integer\"},\"minutes\":{\"type\":\"integer\"},\"seconds\":{\"type\":\"integer\"}},\"required\":[\"minutes\"]}},{\"name\":\"get_weather\",\"description\":\"Get the current weather for a location\",\"parameters\":{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\",\"enum\":[\"celsius\",\"fahrenheit\"]}},\"required\":[\"location\"]}}]</tools>\nWhat is the capital of France?",

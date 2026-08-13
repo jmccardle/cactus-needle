@@ -120,8 +120,8 @@ def main():
     dcfg = nd.decode_cfg(config, 0)
 
     orig_hada, orig_sk = nd._hadamard, nd._sinkhorn
-    print("\n=== per-token decode cost, JAX CPU, batch 1 (median of "
-          f"{STEPS} steps) ===")
+    print(f"\n=== per-token decode cost, JAX {jax.default_backend().upper()}, batch 1 "
+          f"(median of {STEPS} steps) ===")
     base = time_decode(params, config, dcfg, tok, "full")
 
     nd._hadamard = hadamard_fwht

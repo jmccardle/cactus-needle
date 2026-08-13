@@ -43,6 +43,7 @@ tidiness -- the decode step is linear in `max_len` at ~0.027 ms per cache slot a
 a batched step. Sizing it to the workload is free and is worth ~2x.
 """
 import argparse
+import contextlib
 import json
 import pathlib
 import sys
@@ -56,7 +57,7 @@ import jax
 import jax.numpy as jnp
 
 import run_forward
-from needle2.gpu.driver import Decoder, peak_gpu_mb
+from needle2.gpu.driver import Decoder, _CompileGuard, peak_gpu_mb
 from needle2.gpu.model import forward_scan
 
 DTYPES = {"f32": jnp.float32, "bf16": jnp.bfloat16}
@@ -85,23 +86,27 @@ def _decode_ms(d, ids, batch, state, steps, warm):
     pos = jnp.asarray(n, jnp.int32)
     k = d.chunk or 1
     lat = []
-    for _ in range(warm + max(1, steps // k)):
-        t0 = time.perf_counter()
-        if d.chunk:
-            blk, tok, kc, vc, pos, dk, dh, dv = d._fused(k)(
-                d.params, kc, vc, tok, pos, d.cos, d.sin, dk, dh, dv)
-            jax.block_until_ready(blk)
-        else:
-            logits, kc, vc = d.fwd(d.params, d.dcfg, tok, kc, vc, pos,
-                                   d.cos, d.sin, dk, hist=dh, hist_valid=dv)
-            tok = jnp.argmax(logits[:, -1], axis=-1)[:, None].astype(jnp.int32)
-            tok.block_until_ready()
-            pos = pos + 1
-        lat.append((time.perf_counter() - t0) / k)
-        # Wrap rather than run off the end of the cache; the shapes are identical either
-        # way, so this changes nothing that is being timed.
-        if int(pos) >= d.max_len - k - 1:
-            pos = jnp.asarray(n, jnp.int32)
+    with contextlib.ExitStack() as stack:
+        guard = _CompileGuard(stack, warm)
+        for i in range(warm + max(1, steps // k)):
+            guard.tick(i)
+            t0 = time.perf_counter()
+            if d.chunk:
+                blk, tok, kc, vc, pos, dk, dh, dv = d._fused(k)(
+                    d.params, kc, vc, tok, pos, d.cos, d.sin, dk, dh, dv)
+                jax.block_until_ready(blk)
+            else:
+                logits, kc, vc = d.fwd(d.params, d.dcfg, tok, kc, vc, pos,
+                                       d.cos, d.sin, dk, hist=dh, hist_valid=dv)
+                tok = jnp.argmax(logits[:, -1], axis=-1)[:, None].astype(jnp.int32)
+                tok.block_until_ready()
+                pos = pos + 1
+            lat.append((time.perf_counter() - t0) / k)
+            # Wrap rather than run off the end of the cache; the shapes are identical
+            # either way, so this changes nothing that is being timed.
+            if int(pos) >= d.max_len - k - 1:
+                pos = jnp.asarray(n, jnp.int32)
+    guard.check(f"bench_serving decode B={batch}")
     return float(np.median(lat[warm:])) * 1000
 
 

@@ -1,4 +1,9 @@
-"""Needle 2 decode throughput on JAX CPU, comparable to experiments/kv_bench/results.md.
+"""Needle 2 decode throughput, comparable to experiments/kv_bench/results.md.
+
+Intended for the CPU backend -- that is what makes the kv_bench comparison meaningful --
+but it will run wherever JAX puts it, so the banner reports the backend actually in use.
+Do not launch it through `gpu.sh`, which exports `JAX_PLATFORMS=cuda` unconditionally;
+GPU decode numbers come from `needle2/gpu/bench_serving.py` instead.
 
 kv_bench measured Needle 1 on the same backend (CPU JAX, greedy, batch 1):
 stock 19 gen tok/s, KV-cache 123, KV+jump-forward 196. This measures Needle 2's
@@ -81,13 +86,21 @@ def main():
             lat.append(dt)
 
     lat = np.array(lat)
-    print("=== Needle 2, JAX CPU, KV-cached, greedy, batch 1 ===")
+    # Report the backend actually in use, not the one this file was written for. `gpu.sh`
+    # exports JAX_PLATFORMS=cuda unconditionally, so running this through it silently
+    # produced GPU numbers under a "JAX CPU" heading.
+    backend = jax.default_backend()
+    print(f"=== Needle 2, JAX {backend.upper()}, KV-cached, greedy, batch 1 ===")
     print(f"  prefill  ({PAD_TO} tok): {t_pre*1000:8.1f} ms  -> {PAD_TO/t_pre:7.1f} tok/s"
           f"   (cold/compile: {t_pre_cold:.1f} s)")
     print(f"  decode   ({STEPS} steps): {lat.mean()*1000:8.2f} ms/token "
           f"(median {np.median(lat)*1000:.2f})  -> {1/lat.mean():7.1f} tok/s")
     print()
-    print("=== same-backend reference points (experiments/kv_bench/results.md) ===")
+    print("=== reference points, all measured on CPU "
+          "(experiments/kv_bench/results.md) ===")
+    if backend != "cpu":
+        print(f"  !! this run is on {backend}; the rows below are NOT comparable to it.")
+        print("     For GPU numbers use needle2/gpu/bench_serving.py.")
     print("  Needle 1, JAX CPU, stock full-buffer      19 tok/s")
     print("  Needle 1, JAX CPU, KV-cache              123 tok/s")
     print("  Needle 1, JAX CPU, KV + jump-forward     196 tok/s")

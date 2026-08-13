@@ -24,6 +24,9 @@ generation at position `p` overwrites slot `p` before anything queries it, and s
 
 The logits we want are therefore at index `n-1`, not `-1`.
 """
+import contextlib
+import logging
+
 import numpy as np
 
 import jax
@@ -334,21 +337,25 @@ class Decoder:
 
         tok = jnp.full((batch, 1), 24, jnp.int32)
         lat, pos = [], n
-        for i in range(warm + gen_steps):
-            hist[:, pos] = 24
-            hv[:, pos] = True
-            kvalid[:, pos] = True
-            t0 = time.perf_counter()
-            logits, kc, vc = self.fwd(
-                self.params, self.dcfg, tok, kc, vc, jnp.asarray(pos, jnp.int32),
-                self.cos, self.sin, jnp.asarray(kvalid),
-                hist=jnp.asarray(hist), hist_valid=jnp.asarray(hv))
-            nxt = jnp.argmax(logits[:, -1], axis=-1)      # on-device, no host sync
-            nxt.block_until_ready()
-            lat.append(time.perf_counter() - t0)
-            pos += 1
-            if pos >= self.max_len - 1:
-                pos = n
+        with contextlib.ExitStack() as stack:
+            guard = _CompileGuard(stack, warm)
+            for i in range(warm + gen_steps):
+                guard.tick(i)
+                hist[:, pos] = 24
+                hv[:, pos] = True
+                kvalid[:, pos] = True
+                t0 = time.perf_counter()
+                logits, kc, vc = self.fwd(
+                    self.params, self.dcfg, tok, kc, vc, jnp.asarray(pos, jnp.int32),
+                    self.cos, self.sin, jnp.asarray(kvalid),
+                    hist=jnp.asarray(hist), hist_valid=jnp.asarray(hv))
+                nxt = jnp.argmax(logits[:, -1], axis=-1)      # on-device, no host sync
+                nxt.block_until_ready()
+                lat.append(time.perf_counter() - t0)
+                pos += 1
+                if pos >= self.max_len - 1:
+                    pos = n
+        guard.check(f"decode B={batch}")
         step_ms = float(np.median(lat[warm:])) * 1000
         return {
             "batch": batch,
@@ -377,16 +384,21 @@ class Decoder:
         pos0 = jnp.asarray(n, jnp.int32)
 
         lat = []
-        for _ in range(max(2, warm // k + 1) + max(1, gen_steps // k)):
-            t0 = time.perf_counter()
-            out = fused(self.params, kc, vc, tok, pos0, self.cos, self.sin, dk, dh, dv)
-            jax.block_until_ready(out[0])
-            lat.append((time.perf_counter() - t0) / k)
-            if not self.donate:
-                _, _, kc, vc = out[:4]
-            else:
-                kc, vc = self._empty_cache(batch)   # donated buffers are dead
         nwarm = max(2, warm // k + 1)
+        with contextlib.ExitStack() as stack:
+            guard = _CompileGuard(stack, nwarm)
+            for i in range(nwarm + max(1, gen_steps // k)):
+                guard.tick(i)
+                t0 = time.perf_counter()
+                out = fused(self.params, kc, vc, tok, pos0, self.cos, self.sin,
+                            dk, dh, dv)
+                jax.block_until_ready(out[0])
+                lat.append((time.perf_counter() - t0) / k)
+                if not self.donate:
+                    _, _, kc, vc = out[:4]
+                else:
+                    kc, vc = self._empty_cache(batch)   # donated buffers are dead
+        guard.check(f"fused decode B={batch} chunk={k}")
         step_ms = float(np.median(lat[nwarm:])) * 1000
         return {
             "batch": batch,
@@ -430,20 +442,25 @@ class Decoder:
         _, kc, vc = out
 
         lat, pos = [], n
-        for i in range(warm + steps):
-            hist[0, pos] = 24
-            hv[0, pos] = True
-            kvalid[0, pos] = True
-            t0 = time.perf_counter()
-            logits, kc, vc = self.fwd(
-                self.params, self.dcfg, jnp.asarray([[24]], jnp.int32), kc, vc,
-                jnp.asarray(pos, jnp.int32), self.cos, self.sin, jnp.asarray(kvalid),
-                hist=jnp.asarray(hist), hist_valid=jnp.asarray(hv))
-            logits.block_until_ready()
-            lat.append(time.perf_counter() - t0)
-            pos += 1
-            if pos >= self.max_len - 1:
-                pos = n
+        with contextlib.ExitStack() as stack:
+            guard = _CompileGuard(stack, warm)
+            for i in range(warm + steps):
+                guard.tick(i)
+                hist[0, pos] = 24
+                hv[0, pos] = True
+                kvalid[0, pos] = True
+                t0 = time.perf_counter()
+                logits, kc, vc = self.fwd(
+                    self.params, self.dcfg, jnp.asarray([[24]], jnp.int32), kc, vc,
+                    jnp.asarray(pos, jnp.int32), self.cos, self.sin,
+                    jnp.asarray(kvalid),
+                    hist=jnp.asarray(hist), hist_valid=jnp.asarray(hv))
+                logits.block_until_ready()
+                lat.append(time.perf_counter() - t0)
+                pos += 1
+                if pos >= self.max_len - 1:
+                    pos = n
+        guard.check("time_steps B=1")
         return {
             "prefill_cold_s": prefill_cold_s,
             "step_ms_median": float(np.median(lat[warm:])) * 1000,
@@ -457,3 +474,78 @@ def peak_gpu_mb():
         return s.get("peak_bytes_in_use", s.get("bytes_in_use", 0)) / 1e6
     except Exception:
         return float("nan")
+
+
+@contextlib.contextmanager
+def compile_watch():
+    """Count XLA compilations inside the block. Yields the list; check it after.
+
+    This is the plan's named guard against the first of the two bugs
+    `GPU_NOTES.md:119-135` records, both of which produced *fictitious* Needle 1
+    speedups: a timed region that silently retraces is timing the compiler, not the
+    model, and it fails in the flattering direction, so nothing about the number looks
+    wrong. Shape-polymorphic prompts and an unpinned `max_len` are the usual causes.
+
+    `jax.log_compiles()` emits one `Finished XLA compilation of ...` record per
+    compilation on the `jax` logger. Counting them turns "we hope it was warm" into an
+    assertion a benchmark row can fail on:
+
+        with compile_watch() as compiles:
+            ... timed steps ...
+        if compiles:
+            raise SystemExit(f"{len(compiles)} compile(s) inside the timed region")
+
+    Two caveats worth knowing before you wire this into a new harness:
+
+    - Wrap the *timed* region only, never warmup -- the first call must compile, and a
+      watcher around it would fail every row for doing its job.
+    - Host-side array creation counts. `jnp.ones(...)` inside the block compiles a
+      `broadcast_in_dim`, which is a real compilation in a real timed region, so this
+      is a true positive, not handler noise. Hoist those allocations out.
+    """
+    seen = []
+
+    class _Counter(logging.Handler):
+        def emit(self, record):
+            msg = record.getMessage()
+            if "Finished XLA compilation of" in msg:
+                seen.append(msg)
+
+    handler = _Counter()
+    # The `jax` root logger only -- records propagate up from `jax._src.dispatch`, so
+    # attaching to both would double-count every compile.
+    log = logging.getLogger("jax")
+    log.addHandler(handler)
+    try:
+        with jax.log_compiles():
+            yield seen
+    finally:
+        log.removeHandler(handler)
+
+
+class _CompileGuard:
+    """`compile_watch` for a loop that interleaves warmup and measured iterations.
+
+    All three timed loops below run `for i in range(warm + steps)` and take the median
+    of `lat[warm:]`, so the watcher cannot just wrap the loop -- the warmup iterations
+    are *supposed* to compile. This opens it on the iteration where measurement starts
+    and lets the caller's `ExitStack` close it.
+
+    `check` raises rather than returning a flag: a compile inside the timed region
+    means the row measured the compiler, and there is no useful number to report.
+    """
+
+    def __init__(self, stack, warm):
+        self.stack, self.warm, self.seen = stack, warm, None
+
+    def tick(self, i):
+        if i == self.warm:
+            self.seen = self.stack.enter_context(compile_watch())
+
+    def check(self, label):
+        n = len(self.seen or ())
+        if n:
+            raise RuntimeError(
+                f"{label}: {n} XLA compilation(s) inside the timed region -- the row "
+                f"timed the compiler, not the model. Usual cause is a shape that "
+                f"varies across iterations (prompt pad, max_len, batch).")

@@ -6,6 +6,72 @@ Mirrors `GPU_NOTES.md` (which covers Needle 1). Target: **batched throughput** o
 Every GPU run goes through `needle2/extract/gpu.sh`, which fixes the `LD_LIBRARY_PATH` trap
 documented at `GPU_NOTES.md:23-44`.
 
+**How to read this file.** It is a chronological log, appended stage by stage, and it
+contains measurements that later sections *overturn* — that is deliberate, because how a
+number turned out to be wrong is usually worth more than the number. The consequence is
+that no individual section is authoritative on its own. **The section immediately below is
+the only one that describes the current state**; everything after it is history, in order.
+
+---
+
+## Current state (top of tree)
+
+Shipped defaults: **f32 weights, bf16 KV cache, scan forward, chunk 16, Pallas Sinkhorn on,
+`max_len` sized to `pad + max_new`.** One consistent sweep, `bench_serving`:
+
+| batch | TTFT ms | step ms | per-stream tok/s | aggregate tok/s |
+|---|---|---|---|---|
+| 1 | 4.5 | 1.69 | **592** | 592 |
+| 32 | 7.0 | 2.17 | 462 | 14,775 |
+| 256 | 49.5 | 4.30 | 233 | **59,537** |
+
+Against the plan's own targets: prefill 60k tok/s **met**; batched landing zone 37–50k
+**exceeded** (59.5k issued). The 8,000 tok/s single-stream target was **retired** — it is
+not reachable in JAX on this architecture, and the reasoning is under "The batch-1 target
+should be restated". Single-stream went 136 → 592 tok/s, and the CPU binary's 540 tok/s is
+now behind us on the same axis.
+
+*Issued*, not useful: the decode scan has a fixed length, so every stream runs every step.
+On the tool-call workload only **41%** of issued tokens are useful (55.7% across the mixed
+golden set). Continuous batching is the fix and is open item 1.
+
+**Reproducing the gate and the numbers:**
+
+```bash
+./needle2/extract/gpu.sh -m needle2.gpu.golden check          # 24/24 token-exact
+./needle2/extract/gpu.sh -m needle2.gpu.bench_serving         # the table above
+./needle2/extract/gpu.sh -m needle2.gpu.compare_outputs cmp   # 48-prompt output diff
+```
+
+`needle2/gpu/README.md` maps every module to the question it answers.
+
+**Two standing caveats a reader will otherwise trip on:**
+
+1. **The gate is not comparable across processes.** XLA autotunes per process and that
+   moves the golden score by ±2 cases out of 24 — larger than most effects being
+   measured. Any claim here of the form "arm A is 23/24, arm B is 24/24" should be read as
+   *indistinguishable* unless the two shared a process or pinned autotune. See "The gate is
+   too noisy to compare arms across processes".
+2. **Near-tie flips are expected and are not bugs.** Divergences land on the smallest
+   top-2 logit gap in a generation, typically 3–4 orders of magnitude below the run median.
+   CPU and GPU legitimately split on these. The instrument that *is* sensitive enough to
+   decide a kernel is `compare_outputs.py` — 48 prompts, 256 tokens, compared at the
+   tool-call level.
+
+**Open, highest value first** (full reasoning under "Open, in the order the measurements
+now support"):
+
+1. Per-row `pos` → continuous batching — **2.4x useful throughput**, and the same change
+   unlocks mixed-length prompt batches.
+2. Right-size `max_len` in the shipped path (free, ~2x at B=256), then chunked bucketed
+   decode.
+3. Restore the prefill flash branch for `S > 1` — 1.5–1.8x batched prefill, and it removes
+   the score tensor that actually caps batch size. **Needs a call**; note its 23/24 was
+   measured across processes, so caveat 1 applies to it.
+4. Device-side prompt-lookup speculation — ~1.4x single-stream, output-identical by
+   construction.
+5. KV cache reorder (7%), Pallas fused decode attention (1.53x ceiling), fused mHC block.
+
 ---
 
 ## Stage 0 — durable foundation (done)
@@ -1212,6 +1278,8 @@ difference between those two readings is item 1 above.
 
 ### Documentation debt still open
 
+*(Closed in the documentation pass below — kept here so the list reads in order.)*
+
 - Golden set is 24 cases; the plan specifies 48-64. Either extend it or amend the plan.
 - `jax.log_compiles()` assertion still absent — the plan's named guard against the
   recompilation bug that produced fictitious Needle 1 speedups.
@@ -1419,3 +1487,103 @@ Consequences, and these apply to every arm comparison in this document:
    — three generate passes and a diff.
 3. Anything in this document of the form "arm A is 23/24 and arm B is 24/24" should be
    re-read as "indistinguishable" unless the runs shared a process or pinned autotune.
+
+---
+
+## Documentation pass — the debt list, closed
+
+Four items were carried as documentation debt. Three closed; one turned out to be a
+different problem than its label, and one produced a new measurement.
+
+### `jax.log_compiles()` — the guard now exists and is wired in
+
+`driver.compile_watch()` counts XLA compilations inside a block by attaching a handler to
+the `jax` logger and filtering for the `Finished XLA compilation of` record. `_CompileGuard`
+opens it at the warmup boundary, because all three timed loops interleave warmup and
+measured iterations in one `for` and the warmup ones are *supposed* to compile. It raises
+rather than returning a flag: a compile inside the timed region means the row timed the
+compiler, and there is no useful number left to report.
+
+Wired into `driver.time_batch` (both the fused and unfused paths), `driver.time_steps`, and
+`bench_serving._decode_ms`. Verified both directions:
+
+- warm, fixed shape → 0 compiles, and `bench_serving --batches 1,8` runs clean at 591 tok/s
+  (matching the 592 in the standing table, so the guard costs nothing);
+- shape varying across iterations → **caught, 6 compilations**.
+
+This is the plan's named defence against the first of the two bugs `GPU_NOTES.md:119-135`
+records. Worth restating why it matters more than it sounds: a silently-retracing benchmark
+does not look broken, it looks *fast*, because the recompiles land in the warmup steps that
+get discarded and the shape that survives is the cheap one. Both Needle 1 speedups that
+turned out to be fictitious failed this way.
+
+One sharp edge, documented in the helper: host-side array creation counts. `jnp.ones(...)`
+inside a timed block compiles a `broadcast_in_dim`. That is a true positive — it *is* a
+compilation in a timed region — so the fix is to hoist the allocation, not to filter it.
+
+### The golden set's pad bucket was a metadata gap, not a stale artifact
+
+The debt read "regenerate the CPU golden at `PAD_BUCKET=256`". The real problem was that
+the committed JSON recorded `max_new`, `backend` and `dtype` but **not** `pad` or
+`max_len` — so the question "was this built at 256?" could only be answered from git
+history. Both are part of the gate's *definition*: they change the shapes XLA reduces over
+and so flip near-ties on their own.
+
+Both sets rebuilt with the metadata present. **Token IDs are unchanged, all 24 cases, on
+both backends** — the committed goldens were already at pad 256. `check` now refuses a
+golden built at a different bucket rather than reporting the resulting flips as
+divergences, and says so explicitly for older files that predate the field.
+
+### The gate's own oracle is not reproducible across processes
+
+Rebuilding the GPU golden gave a chance to re-measure the autotune noise, and the result is
+the cleanest statement of it yet:
+
+    build   reference (process A)  ->  golden_tokens_gpu.json, 24 cases
+    build   reference (process B)  ->  byte-identical to A
+    check   reference (process C)  ->  23/24, plain11 flips at step 17 (145 vs 144)
+    check   scan+chunk16   (D)     ->  24/24   } same
+    check   pallas+chunk16 (D)     ->  24/24   } process
+
+**The reference arm disagreed with a golden set it generated itself**, same box, same
+config, minutes apart — while scan and Pallas, sharing one process, both scored 24/24. The
+noise is not a property of the arms under test; it is a property of comparing across
+processes at all. Two builds agreeing byte-for-byte and a third process differing on one
+case is exactly the ±2-of-24 jitter recorded above, and it means the gate cannot resolve a
+one-case difference no matter which arm is on either side of it.
+
+Nothing here is new in kind — it is the same finding that reversed the Pallas conclusion —
+but it is now demonstrated with the arm held constant, which removes the last reading in
+which the arm might have been responsible.
+
+### Golden set size: amend the plan, not the set
+
+The plan specified 48–64 golden prompts; the set is 24. **Amending the plan is the right
+resolution**, because the gate acquired a second tier that the plan did not anticipate:
+
+| tier | file | prompts | length | compared at |
+|---|---|---|---|---|
+| token-exact gate | `golden.py` | 24 | 96 | token IDs |
+| output-level | `compare_outputs.py` | 48 | 256 | extracted tool call |
+
+The plan's 48–64 was a proxy for sensitivity, and the section above is the direct
+measurement of what it actually bought: **token identity on 24 prompts cannot resolve a
+one-case difference**, and neither can it at 64 — the ±2 jitter scales with the set, it
+does not average out of it. Sensitivity came from generating 2.7x longer, comparing at the
+level the output is consumed, and running the same-arm control. The 48-prompt comparison
+delivers what the larger golden set was meant to, and the 24-case gate is retained for what
+it is genuinely good at: a fast, exact, per-backend regression check.
+
+### Also fixed
+
+- `bench_decode_speed.py` announced "JAX CPU" regardless of backend, and printed Needle 1
+  CPU reference rows underneath as "same-backend". Run through `gpu.sh` — which exports
+  `JAX_PLATFORMS=cuda` unconditionally — it would have produced GPU numbers under a CPU
+  heading, sitting next to CPU reference points. Now reports the live backend and warns
+  that the reference rows are not comparable when it is not CPU. Same fix in
+  `bench_ablate.py`.
+- `needle2/gpu/README.md` is new: a map from question to module for the 16 files in that
+  directory, plus the two traps (compare arms in one process; use `compile_watch`).
+- This file gained a **Current state** section at the top. It is a chronological log with
+  sections that later ones overturn, which is deliberate, but it meant the shipped
+  configuration and numbers could only be reconstructed by reading 1,400 lines in order.

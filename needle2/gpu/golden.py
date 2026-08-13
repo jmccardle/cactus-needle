@@ -168,9 +168,14 @@ def build(arm="reference"):
         rows[name] = {"prompt": q, "prompt_ids": ids, "tokens": out}
         print(f"  {name:<10s} {len(ids):>4d} prompt -> {len(out):>3d} tok  "
               f"{tok.decode([t for t in out if t != 1])[:60]!r}", flush=True)
+    # `pad` and `max_len` are recorded because they are part of the gate's *definition*,
+    # not incidental settings: both change the shapes XLA reduces over and so flip
+    # near-ties on their own. A golden file that does not state them cannot be checked
+    # against without reading git history, and `check` below refuses to guess.
     path.write_text(json.dumps(
         {"max_new": MAX_NEW, "backend": jax.default_backend(), "arm": arm,
-         "dtype": "float32", "cases": rows}, indent=1))
+         "dtype": "float32", "pad": PAD_BUCKET, "max_len": 512,
+         "cases": rows}, indent=1))
     print(f"\nwrote {path}  ({len(rows)} cases)")
 
 
@@ -188,6 +193,17 @@ def check(dtype=None, max_len=512, label=None, allow_near_ties=0, arm="reference
         [arm] + ([f"chunk{chunk}"] if chunk else [])
         + ([f"w:{dtype}"] if dtype else []) + ([f"kv:{kv_dtype}"] if kv_dtype else []))
     g = json.loads(path.read_text())
+    # A golden set built at a different pad bucket is not a gate -- the mismatch alone
+    # flips near-ties, so failures would be charged to whatever is under test. Older
+    # files predate the metadata; say so rather than silently assuming they match.
+    if "pad" not in g:
+        print(f"  note: {path.name} predates pad/max_len metadata; assuming "
+              f"pad={PAD_BUCKET}. Re-run `build` to make it self-describing.")
+    elif g["pad"] != PAD_BUCKET:
+        raise SystemExit(
+            f"{path.name} was built at pad={g['pad']} but PAD_BUCKET is {PAD_BUCKET}; "
+            f"near-tie flips from the pad change would be misread as divergences. "
+            f"Re-run `build` on this backend.")
     dec, tok, rf = _decoder(dtype=dtype, max_len=max_len, arm=arm, chunk=chunk,
                             kv_dtype=kv_dtype)
 
