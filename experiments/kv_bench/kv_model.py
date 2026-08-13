@@ -13,6 +13,7 @@ RoPE on self-attn only, gated residuals, no FFN, tied embedding).
 """
 import functools
 import numpy as np
+import os
 import jax
 import jax.numpy as jnp
 
@@ -20,7 +21,7 @@ from needle.model.run import load_checkpoint, _build_encoder_input
 from needle.model.architecture import SimpleAttentionNetwork, make_padding_mask
 from needle.dataset.dataset import get_tokenizer, DEFAULT_MAX_ENC_LEN
 
-CKPT = "/storage/needle-e1/weights/needle.pkl"
+CKPT = os.environ.get("NEEDLE_CKPT", "/storage/needle-e1/weights/needle.pkl")
 F32 = jnp.float32
 
 

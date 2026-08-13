@@ -20,8 +20,8 @@ from needle.dataset.dataset import get_tokenizer, DEFAULT_MAX_ENC_LEN
 
 from tools_spec import build_union_grammar
 
-CKPT = "/storage/needle-e1/weights/needle.pkl"
-SP_PATH = "/storage/needle-e1/weights/tokenizer/needle.model"
+CKPT = os.environ.get("NEEDLE_CKPT", "/storage/needle-e1/weights/needle.pkl")
+SP_PATH = os.environ.get("NEEDLE_SP", "/storage/needle-e1/weights/tokenizer/needle.model")
 # Fixed encoder length so the full-buffer decode_step compiles ONCE. The encoder input
 # is variable-length; padding it (pad positions are masked in cross-attn) keeps the output
 # identical but pins encoder_out's shape, avoiding a per-prompt XLA recompile of _decode —
@@ -42,8 +42,15 @@ def _token_bytes(sp, i):
 
 
 class NeedleLLG:
-    def __init__(self, max_gen=48):
+    def __init__(self, max_gen=48, grammar_lark=None, enc_pad=None, prefix=' [{"name":"'):
+        """`grammar_lark` / `enc_pad` / `prefix` override the 10-tool POC defaults.
+
+        The reflex-surface bench (`kv_bench/b3_reflex.py`) passes its own union grammar, a
+        1024-token encoder pad (the 15-verb surface alone is 662 tokens) and the reflex
+        target's ` [{"name": "` prefix — `json.dumps` separators, not the POC's compact ones.
+        """
         self.max_gen = max_gen
+        self.enc_pad = ENC_PAD if enc_pad is None else enc_pad
         self.params, self.config = load_checkpoint(CKPT)
         self.model = SimpleAttentionNetwork(self.config)
         self.tok = get_tokenizer()
@@ -56,7 +63,7 @@ class NeedleLLG:
         self.V = sp.GetPieceSize()
         gtok = _make_gtok(sp, self.V, self.eos_id)
         self.lltok = LLTokenizer(TokenizerWrapper(gtok))
-        self.grammar = LLMatcher.grammar_from_lark(build_union_grammar())
+        self.grammar = LLMatcher.grammar_from_lark(grammar_lark or build_union_grammar())
         warn = LLMatcher.validate_grammar(self.grammar, self.lltok)
         if warn:
             raise RuntimeError("grammar invalid: " + warn)
@@ -66,7 +73,7 @@ class NeedleLLG:
         # the stream is pure continuation (no dummy prefix). We inject it as a known
         # forced run (== jump-forward) so the ff/mask loop only runs from the tool name
         # onward, where the no-dummy-prefix encoder matches the model.
-        self.prefix_tokens = self.sp.EncodeAsIds(' [{"name":"')
+        self.prefix_tokens = self.sp.EncodeAsIds(prefix)
         _m = LLMatcher(self.lltok, self.grammar)
         if not _m.try_consume_tokens(self.prefix_tokens):
             raise RuntimeError(f"prefix tokens {self.prefix_tokens} rejected by grammar")
@@ -82,7 +89,8 @@ class NeedleLLG:
     # ---- encoder (shared by both arms) ----
     def encode(self, query, tools_json):
         enc_tokens = _build_encoder_input(self.tok, query, tools_json, DEFAULT_MAX_ENC_LEN)
-        enc_tokens = enc_tokens[:ENC_PAD] + [self.pad_id] * max(0, ENC_PAD - len(enc_tokens))
+        enc_tokens = (enc_tokens[:self.enc_pad]
+                      + [self.pad_id] * max(0, self.enc_pad - len(enc_tokens)))
         enc_input = jnp.array([enc_tokens])
         src_mask = make_padding_mask(enc_input, self.pad_id)
         encoder_out, enc_mask = self.model.apply(

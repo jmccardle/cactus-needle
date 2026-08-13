@@ -1,0 +1,417 @@
+[
+ {
+  "name": "search",
+  "description": "Find stored material by meaning or wording. Choose the retrieval method.",
+  "parameters": {
+   "query": {
+    "type": "string",
+    "description": "What to look for.",
+    "required": true
+   },
+   "method": {
+    "type": "string",
+    "description": "Retrieval method to use.",
+    "required": true,
+    "enum": [
+     "hybrid",
+     "vector",
+     "bm25",
+     "fulltext",
+     "maxsim"
+    ]
+   },
+   "index": {
+    "type": "string",
+    "description": "Restrict to a named search index.",
+    "required": false
+   },
+   "usetype": {
+    "type": "string",
+    "description": "Restrict to a content type.",
+    "required": false
+   },
+   "parent": {
+    "type": "string",
+    "description": "Restrict to a subtree by title or reference.",
+    "required": false
+   },
+   "as_of": {
+    "type": "string",
+    "description": "Search the corpus as it stood at this time.",
+    "required": false
+   },
+   "limit": {
+    "type": "integer",
+    "description": "How many results.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "query_triples",
+  "description": "Look up stored facts about an entity. Use for questions ABOUT what is known.",
+  "parameters": {
+   "entity": {
+    "type": "string",
+    "description": "Entity the facts are about, by name.",
+    "required": true
+   },
+   "predicate": {
+    "type": "string",
+    "description": "Relation to filter on.",
+    "required": false,
+    "enum": [
+     "works_at",
+     "located_in",
+     "authored",
+     "founded",
+     "reports_to",
+     "born_in",
+     "member_of",
+     "depends_on",
+     "supersedes",
+     "related_to"
+    ]
+   },
+   "direction": {
+    "type": "string",
+    "description": "Is the entity the subject or the object.",
+    "required": false,
+    "enum": [
+     "subject",
+     "object",
+     "both"
+    ]
+   },
+   "fact_type": {
+    "type": "string",
+    "description": "Temporal class of fact.",
+    "required": false,
+    "enum": [
+     "atemporal",
+     "static",
+     "dynamic"
+    ]
+   },
+   "as_of": {
+    "type": "string",
+    "description": "Only facts valid at this time.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "find_path",
+  "description": "Find how two entities are connected through stored facts.",
+  "parameters": {
+   "from_entity": {
+    "type": "string",
+    "description": "Starting entity, by name.",
+    "required": true
+   },
+   "to_entity": {
+    "type": "string",
+    "description": "Destination entity, by name.",
+    "required": true
+   },
+   "max_depth": {
+    "type": "integer",
+    "description": "How many hops to allow.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "get_neighbors",
+  "description": "Material linked near a document, a few hops out along the link graph.",
+  "parameters": {
+   "document": {
+    "type": "string",
+    "description": "Document to expand from, by title or reference.",
+    "required": true
+   },
+   "direction": {
+    "type": "string",
+    "description": "Follow outbound, inbound, or both.",
+    "required": false,
+    "enum": [
+     "out",
+     "in",
+     "both"
+    ]
+   },
+   "max_depth": {
+    "type": "integer",
+    "description": "How many hops.",
+    "required": false
+   },
+   "limit": {
+    "type": "integer",
+    "description": "How many results.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "get_back_references",
+  "description": "What points at this document \u2014 inbound links and facts targeting it.",
+  "parameters": {
+   "document": {
+    "type": "string",
+    "description": "Document being referenced, by title or reference.",
+    "required": true
+   },
+   "limit": {
+    "type": "integer",
+    "description": "How many results.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "view_document",
+  "description": "Read a specific document in render-ready form.",
+  "parameters": {
+   "document": {
+    "type": "string",
+    "description": "Document to read, by title or reference.",
+    "required": true
+   },
+   "include": {
+    "type": "string",
+    "description": "Extra material to include.",
+    "required": false,
+    "enum": [
+     "children",
+     "links",
+     "facts",
+     "all"
+    ]
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "get_breadcrumbs",
+  "description": "Where a document sits in the tree \u2014 the ancestor chain, root first.",
+  "parameters": {
+   "document": {
+    "type": "string",
+    "description": "Document to locate, by title or reference.",
+    "required": true
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "get_children",
+  "description": "What sits directly underneath a document or folder.",
+  "parameters": {
+   "document": {
+    "type": "string",
+    "description": "Parent document, by title or reference.",
+    "required": true
+   },
+   "usetype": {
+    "type": "string",
+    "description": "Restrict to a content type.",
+    "required": false
+   },
+   "limit": {
+    "type": "integer",
+    "description": "How many results.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "upsert_triple",
+  "description": "Record a fact idempotently \u2014 insert it, or return the one already stored.",
+  "parameters": {
+   "subject": {
+    "type": "string",
+    "description": "Entity the fact is about, by name.",
+    "required": true
+   },
+   "predicate": {
+    "type": "string",
+    "description": "Relation being asserted.",
+    "required": true,
+    "enum": [
+     "works_at",
+     "located_in",
+     "authored",
+     "founded",
+     "reports_to",
+     "born_in",
+     "member_of",
+     "depends_on",
+     "supersedes",
+     "related_to"
+    ]
+   },
+   "object": {
+    "type": "string",
+    "description": "What the subject relates to, by name.",
+    "required": true
+   },
+   "fact_type": {
+    "type": "string",
+    "description": "Temporal class of the fact.",
+    "required": false,
+    "enum": [
+     "atemporal",
+     "static",
+     "dynamic"
+    ]
+   },
+   "valid_from": {
+    "type": "string",
+    "description": "When this fact started being true.",
+    "required": false
+   },
+   "source_document": {
+    "type": "string",
+    "description": "Document this fact came from.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "create_link",
+  "description": "Connect two documents \u2014 the reflex enrichment for a note that cites another.",
+  "parameters": {
+   "source": {
+    "type": "string",
+    "description": "Document the link starts from.",
+    "required": true
+   },
+   "target": {
+    "type": "string",
+    "description": "Document the link points to.",
+    "required": true
+   },
+   "link_type": {
+    "type": "string",
+    "description": "Nature of the connection.",
+    "required": true,
+    "enum": [
+     "reference",
+     "supports",
+     "contradicts",
+     "follows",
+     "related"
+    ]
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "extract_facts",
+  "description": "Mine the prose of a document into structured facts.",
+  "parameters": {
+   "document": {
+    "type": "string",
+    "description": "Document to mine, by title or reference.",
+    "required": true
+   },
+   "max_facts": {
+    "type": "integer",
+    "description": "Cap on how many facts to extract.",
+    "required": false
+   }
+  },
+  "disposition": "execute"
+ },
+ {
+  "name": "create_document",
+  "description": "Write something down as a new note. Not idempotent \u2014 proposed, not executed.",
+  "parameters": {
+   "content": {
+    "type": "string",
+    "description": "The text to store.",
+    "required": true
+   },
+   "title": {
+    "type": "string",
+    "description": "A short title for it.",
+    "required": false
+   },
+   "parent": {
+    "type": "string",
+    "description": "Where it belongs in the tree.",
+    "required": false
+   },
+   "usetype": {
+    "type": "string",
+    "description": "What kind of content this is.",
+    "required": false
+   },
+   "event_time": {
+    "type": "string",
+    "description": "When the thing described happened.",
+    "required": false
+   }
+  },
+  "disposition": "propose"
+ },
+ {
+  "name": "ingest_conversation",
+  "description": "File a transcript through the full pipeline. Not idempotent \u2014 proposed.",
+  "parameters": {
+   "title": {
+    "type": "string",
+    "description": "A title for the transcript.",
+    "required": false
+   },
+   "parent": {
+    "type": "string",
+    "description": "Where it belongs in the tree.",
+    "required": false
+   },
+   "summarize": {
+    "type": "boolean",
+    "description": "Also build hierarchical summaries.",
+    "required": false
+   },
+   "extract_facts": {
+    "type": "boolean",
+    "description": "Also mine facts from it.",
+    "required": false
+   }
+  },
+  "disposition": "propose"
+ },
+ {
+  "name": "no_applicable_operation",
+  "description": "Choose when no stored-memory operation applies to this turn.",
+  "parameters": {},
+  "disposition": "control"
+ },
+ {
+  "name": "escalate_to_agent",
+  "description": "Hand off to the agent's LLM: this turn needs reasoning, several steps, or the reflex answer would be poor.",
+  "parameters": {
+   "reason": {
+    "type": "string",
+    "description": "Why this needs the larger model.",
+    "required": true,
+    "enum": [
+     "needs_reasoning",
+     "multi_step",
+     "ambiguous",
+     "low_confidence",
+     "no_results"
+    ]
+   }
+  },
+  "disposition": "control"
+ }
+]
