@@ -92,3 +92,14 @@ tokenizer/
 data/
 voice_samples/
 needle-ui.*
+# Needle 2 extraction artifacts (regenerate with needle2/extract/export.py)
+needle2/extract/*.npz
+needle2/*.cact
+needle2/needle_weights_raw.bin
+# Binary-archaeology exhaust (380 MB ltrace dumps + gdb scripts); see REVERSE_ENGINEERING_REPORT.md
+needle2/trace/
+# Shipped Cactus artifacts -- the reverse-engineering subject, not our source.
+# Provenance is documented in REVERSE_ENGINEERING_REPORT.md §1; do not commit 34 MB of blobs.
+needle2/needle
+needle2/libneedle.a
+needle2/.notes.txt.swp

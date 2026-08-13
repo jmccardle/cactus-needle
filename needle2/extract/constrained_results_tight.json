@@ -1,0 +1,300 @@
+[
+ {
+  "q": "What is the capital of France?",
+  "stock": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "France"
+   }
+  },
+  "llg": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "France"
+   }
+  },
+  "binary": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "France"
+   }
+  },
+  "s_ok": true,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 21,
+  "l_p": 10,
+  "s_agree": true,
+  "l_agree": true
+ },
+ {
+  "q": "What is the capital of Japan?",
+  "stock": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "Japan"
+   }
+  },
+  "llg": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "Japan"
+   }
+  },
+  "binary": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "Japan"
+   }
+  },
+  "s_ok": true,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 20,
+  "l_p": 9,
+  "s_agree": true,
+  "l_agree": true
+ },
+ {
+  "q": "What's the capital city of Brazil?",
+  "stock": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "Brazil"
+   }
+  },
+  "llg": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "Brazil"
+   }
+  },
+  "binary": {
+   "name": "get_capital",
+   "arguments": {
+    "country": "Brazil"
+   }
+  },
+  "s_ok": true,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 21,
+  "l_p": 10,
+  "s_agree": true,
+  "l_agree": true
+ },
+ {
+  "q": "Convert 250 dollars to euros",
+  "stock": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 250,
+    "from_currency": "USD",
+    "to_currency": "EUR"
+   }
+  },
+  "llg": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 250,
+    "from": "USD",
+    "to": "EUR"
+   }
+  },
+  "binary": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 250,
+    "from": "EUR",
+    "to": "EUR"
+   }
+  },
+  "s_ok": false,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 37,
+  "l_p": 11,
+  "s_agree": false,
+  "l_agree": false
+ },
+ {
+  "q": "How much is 1000 GBP in JPY?",
+  "stock": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 1000,
+    "from_currency": "GBP",
+    "to_currency": "JPY"
+   }
+  },
+  "llg": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 1000,
+    "from": "GBP",
+    "to": "JPY"
+   }
+  },
+  "binary": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 1000,
+    "from": "GBP",
+    "to": "JPY"
+   }
+  },
+  "s_ok": false,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 75,
+  "l_p": 49,
+  "s_agree": false,
+  "l_agree": true
+ },
+ {
+  "q": "Convert 40 CAD into USD",
+  "stock": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 40,
+    "from_currency": "CAD",
+    "to_currency": "USD"
+   }
+  },
+  "llg": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 40,
+    "from": "CAD",
+    "to": "USD"
+   }
+  },
+  "binary": {
+   "name": "convert_currency",
+   "arguments": {
+    "amount": 40,
+    "from": "CAD",
+    "to": "USD"
+   }
+  },
+  "s_ok": false,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 35,
+  "l_p": 10,
+  "s_agree": false,
+  "l_agree": true
+ },
+ {
+  "q": "Set a timer for 15 minutes",
+  "stock": {
+   "name": "set_timer",
+   "arguments": {
+    "time_human": "15 minutes"
+   }
+  },
+  "llg": {
+   "name": "set_timer",
+   "arguments": {
+    "minutes": 15
+   }
+  },
+  "binary": {
+   "name": "set_timer",
+   "arguments": {
+    "minutes": 15
+   }
+  },
+  "s_ok": false,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 20,
+  "l_p": 9,
+  "s_agree": false,
+  "l_agree": true
+ },
+ {
+  "q": "Set a timer for 2 hours and 30 minutes",
+  "stock": {
+   "name": "set_timer",
+   "arguments": {
+    "time_human": "2 hours and 30 minutes"
+   }
+  },
+  "llg": {
+   "name": "set_timer",
+   "arguments": {
+    "minutes": 150
+   }
+  },
+  "binary": {
+   "name": "set_timer",
+   "arguments": {
+    "minutes": 150
+   }
+  },
+  "s_ok": false,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 23,
+  "l_p": 9,
+  "s_agree": false,
+  "l_agree": true
+ },
+ {
+  "q": "Dim the screen to 20 percent",
+  "stock": {
+   "name": "set_brightness",
+   "arguments": {
+    "level": 20
+   }
+  },
+  "llg": {
+   "name": "set_brightness",
+   "arguments": {
+    "level": 20
+   }
+  },
+  "binary": {
+   "name": "set_brightness",
+   "arguments": {
+    "level": 20
+   }
+  },
+  "s_ok": true,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 42,
+  "l_p": 32,
+  "s_agree": true,
+  "l_agree": true
+ },
+ {
+  "q": "Set brightness to 75",
+  "stock": {
+   "name": "set_brightness",
+   "arguments": {
+    "level": 75
+   }
+  },
+  "llg": {
+   "name": "set_brightness",
+   "arguments": {
+    "level": 75
+   }
+  },
+  "binary": {
+   "name": "set_brightness",
+   "arguments": {
+    "level": 75
+   }
+  },
+  "s_ok": true,
+  "l_ok": true,
+  "b_ok": true,
+  "s_p": 18,
+  "l_p": 8,
+  "s_agree": true,
+  "l_agree": true
+ }
+]

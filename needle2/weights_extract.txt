@@ -1,0 +1,69 @@
+============================================================
+NEEDLE 2 WEIGHT EXTRACTION - SUMMARY
+============================================================
+ 
+Total weight size: 13862180 bytes (13.2 MB) 
+ 
+WEIGHT FORMAT STRUCTURE: 
+------------------------------------------------------------
+ 
+1. METADATA SECTION (0x0 - 0x1a774):
+   - Header with configuration parameters:
+     * heads=8 at offset 0x90
+     * vocab=8192 at offset 0xdf
+     * d_model=512 at offset 0x147
+     * layers=27 at offset 0x1a764
+     * Additional: 4, 8192, 128, 4, 4, 3, 2, 2 (at 0x1a774) 
+   - Lookup tables (0x100-0x300): 
+     * Quantization levels: 0, 1, 2, 3
+     * Codebook entries (fp32 values) 
+   - fp64 values (at 0x1a7b4)
+ 
+2. WEIGHT TENSORS (0x203e4 onwards):
+   - CQ2-bit quantized format
+   - 4 quantization levels: 0, 1, 2, 3
+   - Groups of weights with scales and zero points 
+   - Largest block starts at 0x203e4 with size 72017 bytes
+ 
+3. ALLOCATION PATTERN (from ltrace):
+   - 1.26MB (1327104 bytes) - main weight data 
+   - 256KB x4 (262144 bytes each) - per-layer buffers
+   - 192KB (196608 bytes) - additional buffers 
+   - 128KB x3 (131072 bytes each) - additional buffers 
+ 
+CQ2-BIT FORMAT: 
+------------------------------------------------------------
+Based on error messages and allocation pattern:
+- 'CQ group != engine group rejected' - group size mismatch 
+- 'wrong codebook_len rejected' - codebook length mismatch
+- 'fp16 element count overflowing its bytes rejected' - fp16 validation
+- 'header-only blob with an empty codebook rejected' - format has header + codebook
+ 
+The CQ2-bit format likely has: 
+1. Header: magic number, version, group size, codebook length 
+2. Codebook: small table of dequantization values (fp16 or fp32)
+3. Weight data: quantized weights organized in groups
+ 
+Each group contains: 
+- 16 weights per group (2 bits each = 4 bytes) 
+- Scale (1 byte or 4 bytes)
+- Zero point (1 byte or 4 bytes)
+ 
+MODEL ARCHITECTURE:
+------------------------------------------------------------
+- 27 layers (decoder-only transformer, not encoder-decoder) 
+- d_model=512, heads=8, vocab=8192
+- Hadamard MLP replacing FFN 
+- CQ2-bit quantization 
+ 
+NEXT STEPS: 
+------------------------------------------------------------
+1. Parse the header to extract configuration parameters
+2. Extract the codebook for dequantization
+3. Parse the weight tensors in CQ2-bit format
+4. Dequantize the weights to fp16/fp32
+5. Map the tensors to the model architecture
+ 
+The weight data is extracted and saved to:
+  needle2/needle_weights_raw.bin
+
