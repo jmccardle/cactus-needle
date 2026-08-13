@@ -914,3 +914,77 @@ remove. Note also that `key_value_seq_lengths` did not buy prefix-proportional d
    with item 1 for the same gigabytes.
 5. **Batch 1 remains a kernel-count problem.** cuDNN moved it 2%. Nothing in this section changes
    the Stage 3c conclusion that the only lever there is one kernel per layer.
+
+---
+
+## Where the port actually stands (one consistent sweep)
+
+Everything above was measured across many runs with different `max_len`, pad buckets,
+prompts and autotune settings, so those rows cannot be read against each other.
+`needle2/gpu/bench_serving.py` reports TTFT, prefill and decode from a single process
+with one configuration, so these can. RTX 4090, chunk 16, donated KV, autotune on,
+27-token chat prompt padded to 32, `max_new=96`, **`max_len=128`** (= pad + max_new,
+right-sized per the Stage 6 recon rather than left at a round number).
+
+### f32 weights / f32 KV — the gated default, 24/24 exact
+
+| batch | TTFT ms | prefill tok/s | step ms | per-stream tok/s | aggregate tok/s | e2e tok/s | peak MB |
+|---|---|---|---|---|---|---|---|
+| 1 | 4.7 | 6,763 | 2.15 | **465** | 465 | 460 | 313 |
+| 8 | 5.5 | 46,835 | 2.44 | 411 | 3,285 | 3,243 | 380 |
+| 32 | 7.8 | 131,573 | 2.89 | 346 | 11,078 | 10,886 | 921 |
+| 64 | 12.0 | 170,252 | 3.46 | 289 | 18,520 | 18,053 | 1,567 |
+| 128 | 22.2 | 184,439 | 4.51 | 222 | 28,396 | 27,280 | 2,973 |
+| 256 | 70.5 | 116,226 | 7.98 | 125 | **32,090** | 29,669 | 5,535 |
+
+### f32 weights / bf16 KV — opt-in, 22/24 (two near-tie flips, one at 4.9e-02)
+
+| batch | TTFT ms | prefill tok/s | step ms | per-stream tok/s | aggregate tok/s | e2e tok/s | peak MB |
+|---|---|---|---|---|---|---|---|
+| 1 | 4.8 | 6,635 | 2.14 | 467 | 467 | 461 | 306 |
+| 8 | 5.3 | 48,092 | 2.42 | 413 | 3,308 | 3,267 | 384 |
+| 32 | 7.3 | 140,510 | 2.75 | 363 | 11,621 | 11,425 | 742 |
+| 64 | 11.6 | 175,981 | 3.12 | 321 | 20,537 | 19,968 | 1,423 |
+| 128 | 21.6 | 189,712 | 3.55 | 282 | 36,068 | 34,254 | 2,472 |
+| 256 | 50.4 | 162,690 | 4.82 | 207 | **53,105** | 48,348 | 4,249 |
+| 512 | 143.6 | 114,110 | 9.40 | 106 | 54,478 | 47,425 | 7,983 |
+
+**Right-sizing `max_len` from 320 to 128 is worth 2.26x on its own** — the f32 B=256 row
+was 14,180 tok/s in Stage 4 and is 32,090 here with no code change. Stacked with the bf16
+cache it is 53,105, roughly 2x the 26,060 Stage 4 recorded as its headline. Both levers
+are traffic, and they compose because they cut the same array from different directions.
+
+**B=512 is the plateau, not the ceiling being raised**: +2.6% aggregate for 1.5x the
+per-stream latency. B=1024 OOMs asking 4.31 GiB, and it OOMs in the *prefill* graph, which
+matches the unexplained Stage 4 note that peak memory barely moved when the cache halved.
+Peak is set by prefill, not by the cache.
+
+### Long-sequence prefill, single stream, `max_len=1024`
+
+| S | f32 tok/s | bf16 tok/s |
+|---|---|---|
+| 128 | 30,703 | 34,408 |
+| 256 | 51,746 | 60,096 |
+| 512 | 80,987 | 98,529 |
+| 1024 | 114,648 | 151,874 |
+
+With the restored cuDNN flash branch and batching, the same prefill reaches 259,324 tok/s
+at B=16/S=256 (see the Stage 6 recon above).
+
+### Against the targets
+
+| | target | status |
+|---|---|---|
+| prefill 60,000 tok/s | met | 60,096 single-stream bf16 at S=256; 80,987 f32 at S=512; 189,712 batched short-prompt |
+| decode, batch 1, 8,000 tok/s | **not met** | 465 tok/s, 17x short |
+| batch throughput | (no target) | 53,105 tok/s at B=256, vs Needle 1's 21,635 anchor |
+
+Batch 1 has moved 465/231 = 2.0x since Stage 2 and is 0.86x the shipped CPU binary's 540
+tok/s. Nothing measured since Stage 3c has changed its diagnosis: it is bound by ~1,600
+kernel launches per token, not by bytes, dtype, or attention. bf16 moved it 0.4%, cuDNN
+moved it 2%, right-sizing `max_len` moved it 3%. The only lever with the right shape is
+one kernel per layer.
+
+Caveat on every decode figure here: **issued, not useful.** Each stream runs all 96 steps
+because the driver's scan length is fixed; a real workload with EOS-aware exit serves
+fewer tokens per second than the aggregate column and the gap is Stage 7.
