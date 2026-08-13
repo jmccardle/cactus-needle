@@ -18,6 +18,7 @@ Usage: ./needle2/extract/gpu.sh -m needle2.gpu.ablate_gpu [--batch N] [--steps N
 import argparse
 import functools
 import json
+import math
 import pathlib
 import sys
 
@@ -64,6 +65,64 @@ def sinkhorn_linear(logits, iters=20):
     return K
 
 
+# ---------------------------------------------------------------- hadamard variants
+
+def _fwht(z):
+    """Sylvester-ordered fast Walsh-Hadamard transform, normalised by 1/sqrt(n).
+
+    log2(512) = 9 stages, each a reshape/slice/stack that XLA cannot keep in registers
+    across the stage boundary -- so nine full HBM round-trips of the (B,S,512) activation
+    where the dense form does one GEMM. That asymmetry is the whole point of the arm.
+    """
+    n = z.shape[-1]
+    lead = z.shape[:-1]
+    h = 1
+    while h < n:
+        y = z.reshape(*lead, n // (2 * h), 2, h)
+        a, b = y[..., 0, :], y[..., 1, :]
+        z = jnp.stack([a + b, a - b], axis=-2).reshape(*lead, n)
+        h *= 2
+    return z * (1.0 / math.sqrt(n))
+
+
+def _hadamard_fwht(z, d1, d2, d3, d_model):
+    """`decode._hadamard` with the two dense 512x512 Walsh matmuls as butterflies.
+
+    The plan's Stage 6 item 1 names this as the *null hypothesis* for a fused Pallas
+    Hadamard kernel: the FLOP saving is real (2 x 512^2 MAC/layer, ~29% of the block's
+    matmul work) but at batch those GEMMs are cheap tensor-core work, and a naive JAX
+    butterfly pays for the saving in traffic and launches. Unlike the other arms here
+    this one is numerically equivalent -- `check_fwht` asserts it against the dense Walsh
+    matrix -- so it is a candidate implementation being priced, not a timing probe.
+    """
+    n = 1 << (d_model - 1).bit_length()
+    pad = n - d_model
+    if pad:
+        z = jnp.pad(z, ((0, 0), (0, 0), (0, pad)))
+    z = _fwht(d1 * z)
+    z = _fwht(jax.nn.silu(d2 * z))
+    return (d3 * z)[..., :d_model]
+
+
+def check_fwht():
+    """Ordering check: a butterfly that does not match `_walsh_matrix` is a wrong model.
+
+    The reference product is taken in **numpy float64**, not as a JAX f32 matmul on the
+    GPU. Done the obvious way this check fails at 2.5e-04 -- which is the reference's own
+    reduced-precision matmul error over a 512-term reduction, not a mis-ordered
+    butterfly. A real ordering mismatch permutes the output and shows up at O(1), so the
+    threshold below is comfortably able to tell the two apart.
+    """
+    import numpy as np
+    from needle.model.architecture import _walsh_matrix
+    x = np.random.default_rng(0).standard_normal((2, 3, 512))
+    ref = x @ np.asarray(_walsh_matrix(512), np.float64)
+    got = np.asarray(_fwht(jnp.asarray(x, jnp.float32)), np.float64)
+    err = float(np.max(np.abs(ref - got)) / np.max(np.abs(ref)))
+    assert err < 1e-5, f"butterfly ordering does not match _walsh_matrix ({err:.2e})"
+    return err
+
+
 # ---------------------------------------------------------------- other components
 
 def _no_hadamard(x, d1, d2, d3, n):
@@ -96,6 +155,7 @@ ARMS = {
     "sink_ref":    lambda: _set(sinkhorn_iters_ref),
     "sink_linear": lambda: _set(sinkhorn_linear),
     "no_hadamard": lambda: setattr(nd, "_hadamard", _no_hadamard),
+    "fwht":        lambda: setattr(nd, "_hadamard", _hadamard_fwht),
     "no_attn":     lambda: setattr(gm, "_attn_5d", _no_attn),
     "no_engram":   lambda: setattr(nd, "_engram_kv", _no_engram_kv),
 }
@@ -141,6 +201,15 @@ def main():
     ap.add_argument("--arms", default=",".join(ARMS))
     ap.add_argument("--batch", type=int, default=1)
     ap.add_argument("--max-len", type=int, default=320)
+    # The prefill score tensor is (B,KV,reps,pad,max_len). At B=256 a 256-token bucket
+    # asks for gigabytes and OOMs before a single decode step runs, so batched rows want
+    # a bucket that matches the prompt. Must not exceed --max-len.
+    ap.add_argument("--pad", type=int, default=256)
+    # At batch, `--fused` does not apply (probe.arm_fused is a batch-1 path), so the
+    # decode loop must be made GPU-bound the way the serving path does it: `chunk` K
+    # steps per dispatch. Without this a batched row measures host dispatch and every
+    # arm reads the same -- the exact failure mode this file's docstring warns about.
+    ap.add_argument("--chunk", type=int, default=0)
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--repeat", type=int, default=1,
                     help="re-time each arm N times; spread across repeats is the noise floor")
@@ -156,7 +225,10 @@ def main():
 
     _save()
     print(f"backend={jax.devices()[0].platform} batch={a.batch} "
-          f"max_len={a.max_len} steps={a.steps}\n")
+          f"max_len={a.max_len} steps={a.steps}")
+    if "fwht" in a.arms:
+        print(f"fwht vs dense Walsh: max rel err {check_fwht():.2e} (equivalent)")
+    print()
     print(f"{'arm':<14}{'ms/step':>10}{'tok/s':>10}{'delta ms':>11}{'share':>9}")
     print("-" * 54)
 
@@ -169,7 +241,8 @@ def main():
         _restore()
         ARMS[name]()
         d = drv.Decoder(params, config, max_len=a.max_len,
-                        pad_buckets=(256,), forward=gm.forward_scan)
+                        pad_buckets=(a.pad,), forward=gm.forward_scan,
+                        donate=a.donate, chunk=a.chunk)
         try:
             if a.fused:
                 # The per-step driver is host-bound (4.9 ms wall over ~2.4 ms of GPU),

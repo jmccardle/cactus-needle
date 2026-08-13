@@ -988,3 +988,235 @@ one kernel per layer.
 Caveat on every decode figure here: **issued, not useful.** Each stream runs all 96 steps
 because the driver's scan length is fixed; a real workload with EOS-aware exit serves
 fewer tokens per second than the aggregate column and the gap is Stage 7.
+
+---
+
+## Three overdue plan items, measured
+
+The plan names three measurements that were never taken. Two of them were conditions on
+later work — so the conditions were never evaluated, and the work was sitting in the
+backlog on the strength of an argument rather than a number. All three are below.
+
+### 1. Batch invariance (correctness gate item 4) — no contamination; ties are not batch-stable
+
+`needle2/gpu/batch_invariance.py`. Until now the gate ran one prompt at a time through
+`Decoder.greedy`, while every throughput figure the port publishes is a batched figure. A
+defect that made the result depend on `batch`, or that let row *j* read row 0's cache,
+would have passed the gate and corrupted every served response.
+
+Reference is **B=1 under the same decoder config**, not the committed golden: the golden
+was built at `PAD_BUCKET=256`, and changing the pad bucket changes the shapes XLA reduces
+over, which flips near-ties by itself. B=1 is also checked against the golden separately,
+so config drift is reported apart from a batching defect.
+
+Two arms, and the second is the one with teeth:
+
+| B | pad | cases | homogeneous | heterogeneous | peak MB |
+|---|---|---|---|---|---|
+| 8 | 256 | 24 | 24/24 | **8/8 rows** | 838 |
+| 64 | 256 | 24 | 23/24 | **64/64 rows** | 5,064 |
+| 256 | 64 | 11 | 11/11 | **256/256 rows** | 10,602 |
+
+*Homogeneous* puts the same prompt at every index. It catches batch-size-dependent
+numerics but has a blind spot by construction — if row *j* read row 0's KV cache it would
+still produce the right tokens, because row 0 holds the same prompt. *Heterogeneous* puts
+distinct prompts at distinct indices and closes that blind spot. **It is exact at every
+row at every batch size tested, up to 256 rows: there is no cross-row contamination.**
+
+The homogeneous misses are single steps in single prompts, with all rows agreeing with
+each other and disagreeing with B=1 — i.e. the batch shape moved the result, not the row
+index. Every one lands on the smallest top-2 logit gap in its generation:
+
+| run | prompt | step | top-2 gap | run median | ratio | rank |
+|---|---|---|---|---|---|---|
+| B=64 | `plain01` | 24 | **6.56e-05** | 1.58 | 24,065x | **1 / 55** |
+| B=8/64 (earlier process) | `plain11` | 17 | **6.12e-04** | 2.95 | 4,820x | **1 / 72** |
+
+An absolute threshold is the wrong instrument here — gaps in these generations have a
+median of 1-3, so the scale-free statement is the ratio. The divergent step is always
+rank 1: the single closest call in the whole generation.
+
+**Which tie flips is not stable across processes.** The two rows above are two runs of
+the same command: one flipped `plain11`, the other flipped `plain01` and scored 24/24 at
+B=8 where the first scored 23/24. That is the autotune nondeterminism already recorded at
+"The gate is nondeterministic across processes"; it moves *which* coin flip lands, never
+*whether* a wide-margin token changes.
+
+Batching changes the reduction order; where two logits agree to four or five decimal
+places, that changes the argmax. Same class of flip as CPU-vs-GPU and as f32-vs-bf16, and
+the same two prompts keep surfacing it.
+
+**Conclusion: batching is exact except at near-ties, and near-ties are not batch-stable.**
+Token-for-token reproducibility therefore holds *per batch size*, and a serving path that
+silently varies the batch will silently vary its output on prompts like these. That is
+worth knowing and is not a bug to fix — it is a property of greedy argmax over f32.
+
+**A structural limit surfaced by writing the test.** `pos` is a *scalar* carried by the
+decode scan, so every row in a batch sits at the same cache position. The heterogeneous
+arm can only be built from prompts that happen to share a token length (the golden set
+has four at 209 tokens). **The driver cannot serve a batch of mixed-length prompts at
+all** — which is the same missing capability continuous batching needs. See below.
+
+**Prefill memory, not the KV cache, is what caps batch.** B=256 at pad=256 OOMs on a
+24 GB card, failing on an 8.50 GiB allocation. The `(B,KV,reps,S,max_len)` prefill score
+tensor is 2.15 GB at that shape and softmax reads it several times over; the KV cache is
+7.25 GB and fits. This is the same tensor Stage 5 is about and the same reason B=1024
+OOM'd in `bench_serving`, and it is exactly what the restored flash branch removes — the
+flash path never materialises it. **That is a second, independent argument for landing the
+flash branch: it raises the batch ceiling, not just prefill throughput.**
+
+### 2. Useful vs issued (the Stage 7 gate) — the gap is 1.8x, and 2.4x on tool calls
+
+`needle2/gpu/useful_tokens.py`. The plan makes Stage 7 conditional on this gap being
+large. It is large. The golden set is 24 greedy generations truncated where the model
+actually emitted EOS, so the generation-length distribution is the model's own on this
+workload, not an assumption.
+
+| workload | n | mean len | median | min | max | hit EOS | useful @ fixed scan |
+|---|---|---|---|---|---|---|---|
+| tool-call | 12 | 39.3 | 28.5 | 20 | 84 | 12/12 | **41.0%** |
+| plain chat | 12 | 67.7 | 68.5 | 28 | 96 | 9/12 | 70.5% |
+| all | 24 | 53.5 | 47.5 | 20 | 96 | 21/24 | 55.7% |
+
+Every stream runs all 96 steps, so on the tool-call workload — the one the port exists
+for — **59% of every batched token is thrown away.**
+
+The cheap fix does not work. Stopping the whole batch when its last row emits EOS gives
+`E[len] / E[max of B]`, and that degrades to the fixed-scan number almost immediately,
+because one long row holds the batch open (resampled from the empirical lengths, seed 0):
+
+| workload | B=1 | B=8 | B=32 | B=64 | B=256 |
+|---|---|---|---|---|---|
+| tool-call | 100% | 51.5% | 47.0% | 46.8% | 46.8% |
+| all | 100% | 58.9% | 55.8% | 55.7% | 55.7% |
+
+Applied to the measured 53,105 issued tok/s at B=256 (f32 weights, bf16 KV):
+
+| policy | tool-call | all |
+|---|---|---|
+| fixed scan (ships today) | **21,758** | 29,595 |
+| batch-level early exit | 24,867 | 29,595 |
+| continuous batching | ~53,105 | ~53,105 |
+
+**Stage 7 is no longer optional and it is no longer "early exit".** Batch-level exit buys
+14% on tool calls and nothing at all on the mixed set. Only continuous batching — retiring
+a finished row and admitting a new prompt into its slot — closes the gap, and it needs the
+per-row `pos` that the invariance test just showed is missing. One change unlocks both.
+
+**The honest headline is therefore 21,758 useful tok/s on the tool-call workload, not
+53,105.** Every previous decode figure in this document is issued and should be read
+through this table.
+
+### 3. The FWHT null hypothesis (plan Stage 6 item 1) — confirmed: the butterfly loses
+
+`ablate_gpu.py --arms base,fwht,no_hadamard`. The plan asks for this A/B explicitly and
+predicts it will lose, on the grounds that the FLOP saving is real (2 x 512^2 MAC/layer,
+~29% of the block's matmul work) but is paid for in traffic and launches. **That is what
+happens.** The `fwht` arm is numerically equivalent, not an ablation — the butterfly is
+checked against the dense Walsh matrix at 1.15e-07.
+
+Batch 1 (`--fused 16`, max_len 320, pad 256):
+
+| arm | ms/step | tok/s | vs base |
+|---|---|---|---|
+| base | 2.314 | 432.1 | — |
+| `fwht` | 2.312 | 432.5 | **+0.1% (noise)** |
+| `no_hadamard` | 2.062 | 485.0 | −10.9% |
+
+B=256 (donated, chunk 16, max_len 128, pad 64 — the `bench_serving` config; base at
+8.021 ms reproduces that file's 7.98 ms f32 row):
+
+| arm | ms/step | tok/s | vs base |
+|---|---|---|---|
+| base | 8.021 | 31,916 | — |
+| `fwht` | 8.172 | 31,328 | **−1.9% (slower)** |
+| `no_hadamard` | 7.728 | 33,125 | −3.7% |
+
+**The swap is a wash at batch 1 and a 1.9% loss at batch.** The direction reproduced on
+the host-bound per-step path too (15.345 vs 15.023 ms, −2.1%), so it is not a measurement
+artefact. XLA fuses the nine butterfly stages better than the plan assumed — the predicted
+"~637 MB/step of extra elementwise traffic and ~486 extra launches" did not materialise as
+a large loss — but it still does not beat one cuBLAS GEMM, which is the point.
+
+**What this settles about the fused Pallas Hadamard kernel.** A fused kernel cannot beat
+deleting the block entirely, so `no_hadamard` is its hard ceiling: **10.9% at batch 1 and
+3.7% at B=256**, and it must pay back its own launch to get there. Against a 1.53x ceiling
+for fused decode attention and a 2.4x prize for continuous batching, this is the smallest
+item on the Stage 6 list, not the first. **Plan Stage 6 item 1 is demoted accordingly, and
+the naive-butterfly route is closed.**
+
+**Two bugs found in `ablate_gpu.py` while running this**, both of which would have
+produced wrong tables:
+
+- `--donate` was declared but never passed to `Decoder`, so the KV cache was duplicated
+  every step. That is also why B=256 at `max_len=320` OOM'd.
+- There was no way to make a *batched* row GPU-bound: `--fused` routes to `probe.arm_fused`,
+  which is a batch-1 path, so batched arms ran the host-bound per-step driver. Without the
+  new `--chunk` the B=256 table above reads 15.0 ms for every arm and the differences
+  shrink into dispatch noise — the exact failure this file's docstring warns about, still
+  live in the file that warns about it. `--pad` added too.
+
+---
+
+## Where the roadmap stands after these three
+
+### Closed by measurement — do not revisit
+
+| item | verdict |
+|---|---|
+| Command buffers / CUDA graphs | 1.55x *regression* before Stage 2; never the lever |
+| TF32 matmul precision for prefill | null (marginally worse, 3x compile) |
+| Weight quantisation at batch | 70 MB streamed once/step = 0.07 ms; buys nothing |
+| int8 KV without fused dequant | XLA dequantises to a full-size f32 temporary first |
+| DeepSeek TileKernels `mhc/` | SM90/SM100, dead on Ada |
+| `fast-hadamard-transform` | PyTorch extension; not taking the dependency |
+| **JAX FWHT butterfly** | **−1.9% at B=256, null at batch 1 (this section)** |
+| **Batch-level EOS early exit** | **recovers 41.0% → 46.8% on tool calls; not worth building** |
+
+### Open, in the order the measurements now support
+
+1. **Per-row `pos` → continuous batching.** The single largest remaining win: **2.4x
+   useful throughput** on the tool-call workload (21,758 → ~53,105), and it is the same
+   change that makes mixed-length prompt batches possible at all. Today `pos` is a scalar
+   in the decode scan and the cache write is a `dynamic_update_slice` at that scalar; both
+   need to become per-row. Nothing else on this list is worth 2.4x.
+2. **Right-size `max_len` in the shipped path** (free, ~2x at B=256, no numerics change)
+   and then plan Stage 5(b), chunked bucketed decode, so a long generation pays for what
+   it has produced rather than what it might.
+3. **Restore the flash branch for `S > 1`.** 1.5-1.8x batched prefill *and* it removes the
+   `(B,KV,reps,S,max_len)` score tensor that is what actually caps batch size — B=256 at
+   pad 256 OOMs on that tensor while the 7.25 GB KV cache fits. Two independent arguments
+   now, not one. Costs 23/24 on the near-tie; not landed, needs a call.
+4. **Reorder the KV cache to `(L,B,max_len,KV,hd)`** — 7%, and a prerequisite for anything
+   cuDNN-shaped later.
+5. **Pallas fused decode attention** — honest ceiling 1.53x at B=256, 1.10x at batch 1.
+6. **Fused mHC block** — the only route to batch-1 gains, and see below.
+
+### The batch-1 target should be restated
+
+The 8,000 tok/s single-stream target is not reachable on this architecture in JAX. Measured
+465 tok/s; the ablation says zeroing attention *and* Sinkhorn together still leaves ~1,300
+tok/s, and this section adds that the whole Hadamard block is worth only 10.9% more. bf16
+moved batch 1 by 0.4%, cuDNN by 2%, right-sizing `max_len` by 3%, the FWHT swap by 0%. It
+is a kernel-count problem — ~1,600 launches/token — and only one-kernel-per-layer changes
+it. **Recommend restating the target in batched terms**, where the port has already
+exceeded the plan's own landing zone.
+
+### The landing-zone loop, closed
+
+The plan predicted **37-50k tok/s at B=256** after Stages 2-5 and asked for it to be
+re-derived against real numbers. Measured: **53,105 issued** tok/s at B=256 (f32 weights,
+bf16 KV), above the top of the predicted range. On *useful* terms it is 29,595 across the
+mixed golden workload and 21,758 on tool calls — inside the predicted range, and the
+difference between those two readings is item 1 above.
+
+### Documentation debt still open
+
+- Golden set is 24 cases; the plan specifies 48-64. Either extend it or amend the plan.
+- `jax.log_compiles()` assertion still absent — the plan's named guard against the
+  recompilation bug that produced fictitious Needle 1 speedups.
+- The plan's file table is stale: `bench_gpu_batched.py` became `gpu/bench_batched.py` and
+  `gpu/bench_serving.py`; `batch_invariance.py`, `useful_tokens.py` and `kernels.py` are
+  not listed; work landed on `main`, not `feature/needle2-cuda`.
+- Housekeeping: regenerate the CPU golden at `PAD_BUCKET=256`; fix the backend-unaware
+  "JAX CPU" banner in `bench_decode_speed.py`.
