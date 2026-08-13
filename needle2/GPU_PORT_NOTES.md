@@ -349,3 +349,185 @@ Ordered by measured value:
    the full 0.934 ms; `sink0` measured 1.547 ms/token = 646 tok/s.
 3. **bf16** — halves the 87 MB and unlocks the cuDNN flash path for prefill.
 4. **Fused attention** (0.778 ms) once Sinkhorn is gone.
+
+---
+
+## Stage 3c — Fused decode loop, Pallas Sinkhorn, and the prefill number was wrong
+
+### Productised the fused K-step loop (`driver.Decoder(chunk=K)`)
+
+Moved out of `probe_b1.py` into the driver. Greedy is what makes it legal: the next token
+is `argmax` of the current logits, so the whole chain lives on device and the host never
+has to see a token to produce the next one. Sampling would need the RNG inside the scan;
+constrained decoding would need the grammar mask, which is host state. Neither is covered.
+
+EOS cannot break a `lax.scan`, so `_greedy_fused` overruns to the end of the block and
+truncates on the host — waste bounded by K. Block sizes are `[K]*q + [r]` with
+`r = (max_new-1) % K`, which does not depend on the prompt, so at most two graphs compile
+no matter how many prompts are decoded.
+
+Issued tok/s, donated KV, `max_len=320`:
+
+| batch | per-token | chunk=16 | delta |
+|---|---|---|---|
+| 1 | 262 | **443** | +69% |
+| 8 | 2,262 | 3,011 | +33% |
+| 32 | 7,239 | 9,898 | +37% |
+| 64 | 9,367 | 13,249 | +41% |
+| 128 | 10,509 | 13,447 | +28% |
+| 256 | 11,600 | **14,167** | +22% |
+
+**I predicted this would be a batch-1-only win and was wrong.** The reasoning was that
+batching amortises host cost, so at B=256 — an 18 ms step — a ~1.4 ms round trip should be
+noise. It is worth 22% there anyway. Whatever the per-step host path costs, it is not a
+fixed 1.4 ms that batching dilutes.
+
+End-to-end greedy (96 tokens, prefill included): 3.62 → 2.53 ms/token.
+
+Gate: `golden check scan 16` is 24/24 exact, same as `golden check scan`.
+
+### Re-attribution after the unroll: attention is now #1, not Sinkhorn
+
+The Stage 3b table is stale — it was measured before `_sinkhorn_unrolled` landed. Re-run
+on the fused arm (base 2.320 ms/token):
+
+| component | ms/token | share |
+|---|---|---|
+| all 27 attention blocks | **0.899** | **38.7%** |
+| Sinkhorn (still) | 0.661 | 28.5% |
+| Hadamard MLP | 0.253 | 10.9% |
+| Engram | 0.158 | 6.8% |
+| everything else | ~0.35 | ~15% |
+
+The `sink_ref` arm — the old `logsumexp` form — is 9.1% *slower* than base, which is the
+unroll's win measured from the other direction.
+
+**A trap worth recording:** `ablate_gpu.py` was still patching `gm._sinkhorn`, which
+`model.py` only re-exports for the harness. Every Sinkhorn arm had been ablating nothing.
+A no-op ablation does not fail — it reports 0% and reads as "this component is free",
+which is indistinguishable from a real finding. The arms now patch `_sinkhorn_unrolled`,
+and `_patch_sink` takes the function from `_ORIG` rather than keeping a local copy, so it
+cannot silently stop tracking `model.py`.
+
+### Landed (opt-in): Pallas-Triton fused Sinkhorn
+
+nsys after the unroll, `--cuda-graph-trace=node`: 81 distinct kernels (was 132),
+~1,600 launches/token (was ~2,100). The top line:
+
+    kernel                    launches   avg us   total ms   share
+    loop_subtract_fusion_1      46,710     1.37      64.12    27.0%
+
+519 launches per token = 27 layers x ~19 of the 20 iterations. XLA fuses each iteration's
+arithmetic but not *across* iterations: each length-4 slice is consumed four times, so
+merging would duplicate the operand chain. That is why the unroll helped but did not
+finish the job.
+
+`kernels.py::sinkhorn_pallas` runs all 20 iterations in registers on 16 floats — 540
+launches per token collapse to 27.
+
+| batch | XLA | Pallas | speedup |
+|---|---|---|---|
+| 1 | 2.294 ms / 436 tok/s | **1.737 ms / 576 tok/s** | 1.32x |
+| 32 | 3.312 ms / 9,662 | 2.907 ms / 11,009 | 1.14x |
+| 256 | 19.552 ms / 13,093 | 19.030 ms / 13,452 | 1.03x |
+
+Ablation put the ceiling for removing Sinkhorn *entirely* at 1.659 ms, so the kernel
+captures 95% of what is available. The win shrinking with batch is what a launch-bound
+cost should do.
+
+**Off by default.** Max deviation 6e-08 on the decode shape, and that flips exactly one
+token: `plain11` step 17, top-2 relative gap **8.8e-04** — the narrowest tie in the whole
+24-prompt set, with neighbouring steps at 0.1 to 7. That is the declared near-tie class,
+but the plan declares that relaxation for the bf16 stage only, so this is a decision to
+take explicitly rather than a default to slip in. `golden check pallas [chunk]` gates it.
+
+**A/B methodology trap:** building both arms in one process reused the first arm's compiled
+executable and reported pallas as 24/24. Every arm needs its own `Decoder`, and ideally its
+own process.
+
+### The prefill number was measuring padding, not prefill
+
+Prior note: "prefill 5,648 tok/s against a 60k target." That number is not a prefill speed.
+It is a 27-token prompt padded to a 256 bucket. `bench_prefill.py`, `max_len=1024`:
+
+| S | ms | tok/s | TFLOP/s |
+|---|---|---|---|
+| 32 | 4.07 | 7,869 | 0.69 |
+| 64 | 4.25 | 15,048 | 1.31 |
+| 128 | 4.96 | 25,797 | 2.25 |
+| 256 | 5.93 | 43,180 | 3.77 |
+| 512 | 6.89 | **74,347** | 6.49 |
+
+**Prefill already exceeds the 60k tok/s target**, at S>=512. The graph is nearly flat in S
+(4.07 → 6.89 ms for 16x the tokens), so prefill is dominated by the same fixed per-layer
+launch overhead as decode — roughly 4 ms of it — not by the tokens. That is also why
+TFLOP/s is 6.5 against an 82 TFLOP/s f32 peak: prefill is nowhere near FLOP-bound.
+
+The actionable consequence is padding, not speed. Useful tok/s for a 27-token prompt:
+
+| bucket | useful tok/s | waste |
+|---|---|---|
+| 32 | 6,639 | 1.2x |
+| 64 | 6,349 | 2.4x |
+| 128 | 5,441 | 4.7x |
+| 256 | 4,554 | 9.5x |
+| 512 | 3,921 | 19.0x |
+
+Finer buckets are free and worth 1.46x on a short prompt. The gate deliberately pins one
+256 bucket (`golden.PAD_BUCKET`) because pad length changes reduction shapes and flips
+near-ties — that pin is a gate property, not a serving default.
+
+### Autotune pinning costs ~8% at large batch
+
+`--xla_gpu_autotune_level=0` is required for a deterministic gate. It is not free: B=256
+measures 14,167 tok/s with autotuning on and 13,093 with it off. Gate with the pin,
+benchmark without it, and never compare across the two.
+
+### Standing
+
+| | batch 1 | B=256 |
+|---|---|---|
+| Stage 2 baseline | 231 tok/s | — |
+| + unrolled Sinkhorn | 260 | 11,600 |
+| + fused K-step decode | 443 | **14,167** |
+| + Pallas Sinkhorn (opt-in) | **576** | 13,452* |
+
+\* measured with autotune pinned; not comparable to the 14,167 row.
+
+Batch 1 is **2.5x** over Stage 2 and now **1.07x the shipped CPU binary** (540 tok/s).
+
+### Revised view of the 8k tok/s target
+
+Ablation says the whole remaining model is: attention 0.899, Sinkhorn 0.661, Hadamard
+0.253, Engram 0.158. Zeroing attention *and* Sinkhorn together leaves ~0.76 ms/token =
+~1,300 tok/s. So even two perfect fused kernels do not get past ~1.3k. The residue is mHC
+einsums, norms, embedding, lm_head, and per-layer scan overhead — spread thin across
+~1,000 remaining launches, with no single dominant line to attack.
+
+That is the real answer to "what would 8k take": not a faster Sinkhorn or a faster
+attention, but **one kernel per layer**. 27 launches/token at ~1.5 us is 40 us, leaving
+85 us of the 125 us budget for actual work. Everything short of that is bounded by the
+launch count, and the launch count is set by how many distinct HLO fusions a layer emits.
+
+Next, ordered by measured value:
+1. **bf16** — halves the 87 MB weight read, unlocks the cuDNN flash path, and is the only
+   remaining item that helps decode *and* prefill *and* batch.
+2. **Fused attention** (0.899 ms, now the largest single component).
+3. **Fused mHC block** — norms + gates + Sinkhorn + the two einsums as one kernel. Bigger
+   than the Sinkhorn kernel alone and on the path to one-kernel-per-layer.
+4. **Finer prefill buckets** in the serving path (1.46x useful prefill on short prompts).
+
+### Prefill confirms Stage 5: `max_len` is a first-order cost
+
+Same S=512 prefill, only the cache size changed:
+
+| max_len | S=512 tok/s |
+|---|---|
+| 1024 | 74,347 |
+| 4096 | 33,233 |
+
+**2.2x slower for identical work.** `_attn_5d` einsums against the whole `max_len` cache
+and masks, so the score tensor is `(B, KV, reps, S, max_len)` and grows with the buffer
+rather than with the valid prefix. Longer sequences partly recover on tok/s terms
+(S=1024 37,784; S=2048 44,364) because S grows into the cost, but the waste is real at
+every point. This is the plan's Stage 5 and it is now measured rather than argued.
