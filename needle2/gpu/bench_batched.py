@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--gen-steps", type=int, default=32)
     ap.add_argument("--donate", action="store_true",
                     help="donate the KV cache buffers (in-place update)")
+    ap.add_argument("--chunk", type=int, default=0,
+                    help="fuse K decode steps per dispatch (0 = one per token)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
@@ -54,8 +56,9 @@ def main():
     rows = []
     for arm in a.arms.split(","):
         dec = Decoder(params, config, max_len=a.max_len, pad_buckets=(128,),
-                      forward=ARMS[arm], donate=a.donate)
-        print(f"=== {arm}{'  (donated KV)' if a.donate else ''} ===")
+                      forward=ARMS[arm], donate=a.donate, chunk=a.chunk)
+        print(f"=== {arm}{'  (donated KV)' if a.donate else ''}"
+              f"{f'  (chunk {a.chunk})' if a.chunk else ''} ===")
         print(f"{'batch':>6s} {'step ms':>9s} {'p90 ms':>8s} {'issued tok/s':>13s} "
               f"{'per-stream':>11s} {'peak MB':>9s} {'compile s':>10s}")
         for b in batches:

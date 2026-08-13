@@ -117,7 +117,7 @@ def prompts():
     return out
 
 
-def _decoder(dtype=None, max_len=512, arm="reference"):
+def _decoder(dtype=None, max_len=512, arm="reference", chunk=0):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "extract"))
     import jax.numpy as jnp
     import run_forward
@@ -137,7 +137,7 @@ def _decoder(dtype=None, max_len=512, arm="reference"):
     # test. The longest golden prompt is 215 tokens, so 256 covers every case with a
     # single compile.
     dec = Decoder(params, config, max_len=max_len, pad_buckets=(PAD_BUCKET,),
-                  dtype=dtype or jnp.float32, forward=forward)
+                  dtype=dtype or jnp.float32, forward=forward, chunk=chunk)
     return dec, tok, run_forward
 
 
@@ -160,7 +160,8 @@ def build(arm="reference"):
     print(f"\nwrote {path}  ({len(rows)} cases)")
 
 
-def check(dtype=None, max_len=512, label=None, allow_near_ties=0, arm="reference"):
+def check(dtype=None, max_len=512, label=None, allow_near_ties=0, arm="reference",
+          chunk=0):
     """Compare a decoder against the golden token IDs.
 
     `allow_near_ties` is the declared bf16 relaxation: at most N divergences, and only
@@ -169,9 +170,9 @@ def check(dtype=None, max_len=512, label=None, allow_near_ties=0, arm="reference
     path = golden_path()
     if not path.exists():
         raise SystemExit(f"no golden set at {path}; run `build` on this backend first")
-    label = label or arm
+    label = label or (f"{arm}+chunk{chunk}" if chunk else arm)
     g = json.loads(path.read_text())
-    dec, tok, rf = _decoder(dtype=dtype, max_len=max_len, arm=arm)
+    dec, tok, rf = _decoder(dtype=dtype, max_len=max_len, arm=arm, chunk=chunk)
 
     npass, fails = 0, []
     for name, case in g["cases"].items():
@@ -200,5 +201,7 @@ if __name__ == "__main__":
     if cmd == "build":
         build(arm=sys.argv[2] if len(sys.argv) > 2 else "reference")
     else:
-        # `check [reference|scan]`
-        raise SystemExit(check(arm=sys.argv[2] if len(sys.argv) > 2 else "reference"))
+        # `check [reference|scan] [chunk]`
+        raise SystemExit(check(
+            arm=sys.argv[2] if len(sys.argv) > 2 else "reference",
+            chunk=int(sys.argv[3]) if len(sys.argv) > 3 else 0))

@@ -64,27 +64,6 @@ def sinkhorn_linear(logits, iters=20):
     return K
 
 
-def sinkhorn_unrolled(logits, iters=20):
-    """Log-domain, but with the length-4 reductions written out as elementwise ops.
-
-    logsumexp over a 4-vector is a *reduce* in HLO, which forces a fusion boundary.
-    Spelling the same arithmetic as explicit slices keeps every op elementwise, so XLA
-    should be free to fuse the whole 20-iteration chain. If this is much faster than the
-    reference form, the cost was reduction boundaries, not arithmetic.
-    """
-    def lse(t, axis):
-        parts = [jax.lax.index_in_dim(t, j, axis, keepdims=True) for j in range(4)]
-        m = functools.reduce(jnp.maximum, parts)
-        s = sum(jnp.exp(p - m) for p in parts)
-        return m + jnp.log(s)
-
-    log_K = logits
-    for _ in range(iters):
-        log_K = log_K - lse(log_K, -1)
-        log_K = log_K - lse(log_K, -2)
-    return log_K if False else jnp.exp(log_K)
-
-
 # ---------------------------------------------------------------- other components
 
 def _no_hadamard(x, d1, d2, d3, n):
@@ -102,6 +81,10 @@ def _no_engram_kv(params, cfg, hist, hist_valid, pos, S):
     return z, z
 
 
+# `model.py` calls `_sinkhorn_unrolled`, so that is the symbol to patch. Patching
+# `_sinkhorn` (which is only re-exported for this harness) would ablate nothing and
+# read as "Sinkhorn is free" -- the same class of silent no-op that made the first
+# run of this table meaningless.
 ARMS = {
     "base":        lambda: None,
     "sink16":      lambda: _patch_sink(16),
@@ -110,29 +93,44 @@ ARMS = {
     "sink4":       lambda: _patch_sink(4),
     "sink1":       lambda: _patch_sink(1),
     "sink0":       lambda: _patch_sink(0),
-    "sink_linear": lambda: setattr(gm, "_sinkhorn", sinkhorn_linear),
-    "sink_unroll": lambda: setattr(gm, "_sinkhorn", sinkhorn_unrolled),
+    "sink_ref":    lambda: _set(sinkhorn_iters_ref),
+    "sink_linear": lambda: _set(sinkhorn_linear),
     "no_hadamard": lambda: setattr(nd, "_hadamard", _no_hadamard),
     "no_attn":     lambda: setattr(gm, "_attn_5d", _no_attn),
     "no_engram":   lambda: setattr(nd, "_engram_kv", _no_engram_kv),
 }
 
 _ORIG = {}
+_LIVE = "_sinkhorn_unrolled"
+
+
+def _set(fn):
+    setattr(gm, _LIVE, fn)
 
 
 def _patch_sink(n):
-    setattr(gm, "_sinkhorn", functools.partial(sinkhorn_iters, iters=n))
+    """The *shipped* function at `n` iterations, so the slope is the real current cost.
+
+    Taken from `_ORIG` rather than re-typed here: a local copy would silently stop
+    tracking `model.py` the moment either changed.
+    """
+    _set(functools.partial(_ORIG["gm_sink"], iters=n))
+
+
+def sinkhorn_iters_ref(logits, iters=20):
+    """The pre-optimisation `logsumexp` form -- shows what the unroll bought."""
+    return sinkhorn_iters(logits, iters)
 
 
 def _save():
-    _ORIG["gm_sinkhorn"] = gm._sinkhorn
+    _ORIG["gm_sink"] = getattr(gm, _LIVE)
     _ORIG["gm_attn"] = gm._attn_5d
     _ORIG["nd_hadamard"] = nd._hadamard
     _ORIG["nd_engram_kv"] = nd._engram_kv
 
 
 def _restore():
-    gm._sinkhorn = _ORIG["gm_sinkhorn"]
+    setattr(gm, _LIVE, _ORIG["gm_sink"])
     gm._attn_5d = _ORIG["gm_attn"]
     nd._hadamard = _ORIG["nd_hadamard"]
     nd._engram_kv = _ORIG["nd_engram_kv"]
