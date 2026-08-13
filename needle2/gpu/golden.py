@@ -124,11 +124,13 @@ def _decoder(dtype=None, max_len=512, arm="reference", chunk=0):
     from needle2.gpu.driver import Decoder
 
     forward = None
-    if arm == "scan":
-        from needle2.gpu.model import forward_scan
-        forward = forward_scan
+    if arm in ("scan", "pallas"):
+        from needle2.gpu import model as gm
+        gm.USE_PALLAS_SINKHORN = (arm == "pallas")
+        forward = gm.forward_scan
     elif arm != "reference":
-        raise SystemExit(f"unknown arm {arm!r}; expected 'reference' or 'scan'")
+        raise SystemExit(
+            f"unknown arm {arm!r}; expected 'reference', 'scan' or 'pallas'")
 
     params, config, cfg, tok = run_forward.load_all()
     # ONE bucket, deliberately. The prefill pad length is part of the gate's definition:

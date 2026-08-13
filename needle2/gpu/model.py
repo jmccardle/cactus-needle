@@ -40,6 +40,12 @@ from needle.model import decode as nd
 from needle.model.architecture import apply_rope, _rms_unit, _sinkhorn  # noqa: F401
 
 
+# Route `_sinkhorn_unrolled` through the Pallas kernel in `kernels.py`. Off by default:
+# it is not bit-identical to the XLA form (f32 last bit, max 6e-08 on the decode shape),
+# so it is opt-in and separately gated -- `golden check scan 16 pallas`.
+USE_PALLAS_SINKHORN = False
+
+
 def _sinkhorn_unrolled(logits, iters=20):
     """Sinkhorn-Knopp on a 4x4, with the length-4 reductions spelled out elementwise.
 
@@ -61,7 +67,17 @@ def _sinkhorn_unrolled(logits, iters=20):
     18% but *fails* the gate outright -- trained `b_res` is large enough that `exp`
     overflows to inf and the first normalisation yields NaN. The log domain is
     load-bearing; that arm diverged at step 0 on multiple prompts.
+
+    Even after the unroll this is 28.5% of the batch-1 step. XLA fuses each iteration
+    but not across iterations -- nsys shows `loop_subtract_fusion_1` at 519 launches per
+    token, 27 layers x ~19 iterations -- because each slice is consumed four times and
+    merging would duplicate the operand chain. Collapsing those 540 launches to 27 is
+    what `USE_PALLAS_SINKHORN` is for.
     """
+    if USE_PALLAS_SINKHORN:
+        from needle2.gpu.kernels import sinkhorn_pallas
+        return sinkhorn_pallas(logits, iters=iters)
+
     def lse(t, axis):
         parts = [jax.lax.index_in_dim(t, j, axis, keepdims=True) for j in range(4)]
         m = functools.reduce(jnp.maximum, parts)
