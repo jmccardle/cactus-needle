@@ -68,6 +68,7 @@ the point of the exercise at batch: the cache is the dominant read.
 """
 import functools
 import math
+import os
 
 import jax
 import jax.numpy as jnp
@@ -76,10 +77,29 @@ from needle.model import decode as nd
 from needle.model.architecture import apply_rope, _rms_unit, _sinkhorn  # noqa: F401
 
 
-# Route `_sinkhorn_unrolled` through the Pallas kernel in `kernels.py`. Off by default:
-# it is not bit-identical to the XLA form (f32 last bit, max 6e-08 on the decode shape),
-# so it is opt-in and separately gated -- `golden check scan 16 pallas`.
-USE_PALLAS_SINKHORN = False
+# Route `_sinkhorn_unrolled` through the Pallas kernel in `kernels.py`.
+#
+# **On by default.** It collapses 540 launches per token to 27 and is worth 1.31x at
+# batch 1 (437 -> 572 tok/s in the right-sized config), 1.14x at B=32, 1.03x at B=256 --
+# the shrinking-with-batch profile a launch-bound cost should have.
+#
+# It is not bit-identical to the XLA form: max deviation 6e-08 on the decode shape, f32
+# last bit. That flips exactly one token in the 24-prompt golden set (`plain11` step 17,
+# top-2 relative gap 8.8e-04, the narrowest tie in the set), so it is gated separately as
+# `golden check scan 16 pallas` and its output-level effect is measured by
+# `compare_outputs.py` rather than assumed.
+#
+# Set NEEDLE2_SINKHORN=xla to get the pure-XLA form back -- an env var rather than an
+# argument because the flag is read at trace time, so it has to be settled before any
+# Decoder is built. Note `golden.py` sets this global explicitly per arm and therefore
+# ignores the default entirely.
+# Backend-aware: `sinkhorn_pallas` is Pallas-Triton and exists only on GPU, so the
+# default must not turn it on for the CPU reference -- which is the parity oracle and has
+# to keep running. An explicit `gm.USE_PALLAS_SINKHORN = True` (what `golden.py` does per
+# arm) still overrides this and will fail loudly on CPU, which is the right behaviour.
+USE_PALLAS_SINKHORN = (
+    os.environ.get("NEEDLE2_SINKHORN", "pallas").lower() == "pallas"
+    and jax.default_backend() == "gpu")
 
 
 def compute_dtype(params):

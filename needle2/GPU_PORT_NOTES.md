@@ -1325,3 +1325,97 @@ with that work, not a substitute for it — it would apply on top of a megakerne
 **Revised single-stream ordering:** (1) turn on the Pallas Sinkhorn if the near-tie is
 acceptable — free, already built; (2) device-side prompt-lookup speculation, ~1.4x,
 output-identical; (3) fused mHC block, the only route to another order of magnitude.
+
+---
+
+## Pallas Sinkhorn turned on — and the near-tie was never the kernel's
+
+`USE_PALLAS_SINKHORN` now defaults to on (`NEEDLE2_SINKHORN=xla` restores the XLA form;
+the default is backend-aware, so the CPU reference is untouched). Shipped numbers,
+`bench_serving`, f32 weights / bf16 KV, `max_len=128`, chunk 16:
+
+| batch | TTFT ms | step ms | per-stream | aggregate | before (XLA Sinkhorn) | gain |
+|---|---|---|---|---|---|---|
+| 1 | 4.5 | 1.69 | **592** | 592 | 467 | **1.27x** |
+| 32 | 7.0 | 2.17 | 462 | 14,775 | 11,621 | 1.27x |
+| 256 | 49.5 | 4.30 | 233 | **59,537** | 53,105 | **1.12x** |
+
+**The batched gain grew.** Stage 3c measured Pallas at 1.03x for B=256; it is now 1.12x.
+Nothing changed in the kernel — the rest of the step got cheaper (right-sized `max_len`,
+bf16 KV), so a launch-bound fixed cost is now a larger share of what remains. Optimisations
+that shrink everything else make this one worth more, not less.
+
+### The output comparison, and a control that changed the conclusion
+
+`needle2/gpu/compare_outputs.py`. 48 prompts (the golden 24 plus 24 longer, more
+open-ended extras), `max_new=256` — 2.7x the gate's generation length — compared at the
+level of the extracted tool call rather than token equality, because for a tool-call model
+the call *is* the output.
+
+First pass, one process per arm:
+
+| comparison | identical | divergent |
+|---|---|---|
+| cpu-xla vs gpu-xla | 47/48 | `plain01` |
+| gpu-xla vs gpu-pallas | 47/48 | `xplain05` |
+| cpu-xla vs gpu-pallas | 46/48 | both |
+
+Read naively that says the kernel costs one prompt in 48. **It does not.** XLA autotunes
+per process, and the same-arm gate had just scored 22/24 and 24/24 on `scan` and `pallas`
+in one command — so a 1/48 difference between two arms in two processes cannot be
+attributed to the arm until the same-arm noise floor is known. Running each arm twice:
+
+| comparison | identical |
+|---|---|
+| **gpu-xla vs gpu-xla (two processes)** | **47/48 — differs on `xplain05`** |
+| **gpu-pallas vs gpu-pallas (two processes)** | **48/48** |
+| gpu-xla vs gpu-pallas | 47/48 |
+| gpu-xla_run2 vs gpu-pallas_run2 | **48/48** |
+
+`xplain05` is unstable *within the XLA arm itself*. Of the four GPU runs, three agree
+exactly and the odd one out is an XLA run:
+
+    gpu-xla         causes: ["first_world_war"]      <- the outlier
+    gpu-xla_run2    causes: ["First World War"]
+    gpu-pallas      causes: ["First World War"]
+    gpu-pallas_run2 causes: ["First World War"]
+    cpu-xla         causes: ["first_world_war"]
+
+**Conclusion: the Pallas Sinkhorn introduces no divergence that exceeds XLA's own
+run-to-run variability, and it is the more reproducible of the two** (48/48 with itself
+across processes, where XLA is 47/48 with itself). The "one flipped near-tie" that kept
+this kernel switched off was measured across processes and was substantially autotune, not
+arithmetic. Note this does *not* make Pallas "correct" on `xplain05` — CPU lands on
+`first_world_war` — it makes the prompt a coin flip that XLA lands on both sides of.
+
+### What the near-tie actually costs, in output terms
+
+Across 48 prompts and 2,828 generated tokens, cpu-vs-gpu divergence at 256 tokens is:
+
+- `plain01` — a **genuinely different answer**: `get_recent_messages` vs `set_number_base`,
+  different tool entirely. This is the pre-existing CPU/GPU backend split documented in
+  Stage 1, present with or without Pallas, and it is the largest real divergence in the set.
+- `xplain05` — same tool, same argument key, value `"first_world_war"` vs
+  `"First World War"`. A formatting difference in one argument, and unstable under XLA
+  alone.
+
+So the honest answer to "does the near-tie produce noticeably different output": **no.**
+The divergence already accepted between CPU and GPU is strictly larger than anything the
+kernel adds, and 46 of 48 prompts are token-identical across all three arms.
+
+### The gate is too noisy to compare arms across processes
+
+The load-bearing methodological point: `golden check scan 16` scored **22/24** and
+`golden check pallas 16` scored **24/24** in the same command, on the same box, minutes
+apart — the reverse of the 24/24-vs-23/24 that this kernel was held back on. Cross-process
+autotune moves the gate by +/-2 cases, which is larger than any effect being measured.
+
+Consequences, and these apply to every arm comparison in this document:
+
+1. **Do not compare arms across processes without pinning autotune.** Pinning costs ~8% at
+   large batch (recorded in Stage 3c), so it is a gate-time setting, not a bench-time one.
+2. **Token-identity on 24 prompts is not a sensitive enough instrument** to decide a
+   kernel. The 48-prompt / 256-token / tool-call-level comparison here is, and it is cheap
+   — three generate passes and a diff.
+3. Anything in this document of the form "arm A is 23/24 and arm B is 24/24" should be
+   re-read as "indistinguishable" unless the runs shared a process or pinned autotune.
