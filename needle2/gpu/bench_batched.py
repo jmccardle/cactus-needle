@@ -21,12 +21,14 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "extract"))
 
 import jax
+import jax.numpy as jnp
 
 import run_forward
 from needle2.gpu.driver import Decoder
 from needle2.gpu.model import forward_scan
 
 ARMS = {"reference": None, "scan": forward_scan}
+DTYPES = {"f32": jnp.float32, "bf16": jnp.bfloat16}
 PROMPT = "What is the capital of France?"
 
 
@@ -44,21 +46,31 @@ def main():
                     help="donate the KV cache buffers (in-place update)")
     ap.add_argument("--chunk", type=int, default=0,
                     help="fuse K decode steps per dispatch (0 = one per token)")
+    # Weights and cache are separate flags because they are separate traffic: the
+    # weights dominate at batch 1, the cache dominates at batch, and they cost very
+    # different amounts of accuracy (see GPU_PORT_NOTES.md, Stage 4).
+    ap.add_argument("--dtype", default="f32", choices=sorted(DTYPES))
+    ap.add_argument("--kv-dtype", default=None, choices=sorted(DTYPES),
+                    help="KV cache dtype; defaults to --dtype")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
     batches = [int(x) for x in a.batches.split(",")]
     params, config, cfg, tok = run_forward.load_all()
     ids = tok.encode(run_forward.chat_prompt(PROMPT))
+    kvd = a.kv_dtype or a.dtype
     print(f"backend {jax.default_backend()}  {jax.devices()}   "
-          f"max_len={a.max_len}  prompt={len(ids)} tok  gen_steps={a.gen_steps}\n")
+          f"max_len={a.max_len}  prompt={len(ids)} tok  gen_steps={a.gen_steps}  "
+          f"weights={a.dtype}  kv={kvd}\n")
 
     rows = []
     for arm in a.arms.split(","):
         dec = Decoder(params, config, max_len=a.max_len, pad_buckets=(128,),
-                      forward=ARMS[arm], donate=a.donate, chunk=a.chunk)
+                      forward=ARMS[arm], donate=a.donate, chunk=a.chunk,
+                      dtype=DTYPES[a.dtype], kv_dtype=DTYPES[kvd])
         print(f"=== {arm}{'  (donated KV)' if a.donate else ''}"
-              f"{f'  (chunk {a.chunk})' if a.chunk else ''} ===")
+              f"{f'  (chunk {a.chunk})' if a.chunk else ''}"
+              f"  w={a.dtype} kv={kvd} ===")
         print(f"{'batch':>6s} {'step ms':>9s} {'p90 ms':>8s} {'issued tok/s':>13s} "
               f"{'per-stream':>11s} {'peak MB':>9s} {'compile s':>10s}")
         for b in batches:
@@ -67,6 +79,7 @@ def main():
                 m = dec.time_batch(ids, b, gen_steps=a.gen_steps)
                 m["wall_s"] = time.perf_counter() - t0
                 m["arm"] = arm
+                m["dtype"], m["kv_dtype"] = a.dtype, kvd
                 rows.append(m)
                 print(f"{b:>6d} {m['step_ms_median']:>9.2f} {m['step_ms_p90']:>8.2f} "
                       f"{human(m['agg_tok_s']):>13s} {m['per_stream_tok_s']:>11.1f} "

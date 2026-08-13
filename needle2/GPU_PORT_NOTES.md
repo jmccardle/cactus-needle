@@ -546,3 +546,152 @@ prefill running at 2.9-3.9 TFLOP/s against an 82 TFLOP/s f32 peak: tensor cores 
 the constraint, so making them faster changes nothing. The prefill levers are cache
 sizing and traffic, not FLOP rate — which also means bf16 would help prefill for its
 bandwidth, not its tensor-core throughput.
+
+---
+
+## Stage 4 — dtype policy (bf16)
+
+`needle2/gpu/model.py` now derives its compute dtype from the weights
+(`compute_dtype(params)` reads `q_proj.kernel.dtype`), so `Decoder(dtype=...)` is the only
+knob and the weight dtype and activation dtype cannot drift apart. The KV cache has its own
+`Decoder(kv_dtype=...)`, defaulting to `dtype` — deliberately separate, because the two are
+different traffic and, as it turns out, wildly different accuracy.
+
+**At f32 every expression is bit-identical to what it was before.** The casts and
+`preferred_element_type=` arguments are all no-ops there. That is the regression test for
+this change and it is the first thing that was run: `check scan 16` stayed **24/24 exact**.
+
+### The result: the KV cache is the entire win
+
+`--donate --chunk 16`, `max_len=320`, issued tok/s, autotuning left on:
+
+| weights / KV | B=1 | B=32 | B=256 | gate (24 cases) |
+|---|---|---|---|---|
+| f32 / f32 | 452 | 9,643 | 14,180 | **24/24** |
+| f32 / **bf16** | 441 | 11,319 | **26,060** | 22/24 |
+| bf16 / bf16 | 440 | 11,786 | 26,671 | 17/24 |
+
+**bf16 KV alone is 1.84x at B=256** — the largest single win of the port so far, and it
+clears Needle 1's 21,635 tok/s anchor on this box. Making the *weights* bf16 as well adds
+**2.3%** on top and costs five more gate cases. That is a bad trade and the default stays
+f32 weights.
+
+Two things worth stating plainly because they contradict the plan's expectations:
+
+- **bf16 does nothing at batch 1** (452 -> 440, marginally *worse*). The plan expected
+  1.3-1.8x "at batch" without distinguishing. Batch 1 is launch-bound — ~1,600 launches per
+  token at ~1.63 us — so halving bytes moves nothing and the extra convert ops cost a little.
+  This is the same conclusion the Stage 3c re-attribution reached from the other direction:
+  batch 1 needs *fewer kernels*, not fewer bytes.
+- **Peak memory barely moved** (10,651 -> 10,333 -> 10,222 MB at B=256). The f32 KV cache at
+  B=256/max_len=320 is 2.26 GB, so halving it should have shown up. It did not, which means
+  peak is set by something else in the prefill graph, not by the cache. Not chased here;
+  recorded so the next person does not assume the cache is the allocator's high-water mark.
+
+### Where the precision actually goes
+
+The plan listed f32 islands by intuition. Measured attribution (48 decode steps, logits
+compared against the all-f32 run; `err/gap` is the perturbation of the top-2 *difference*
+expressed as a fraction of that step's own gap, which is the only thing that decides a token):
+
+| arm | rel L2 | max abs dlogit | err/gap median | err/gap p90 |
+|---|---|---|---|---|
+| bf16 everything | 4.41e-03 | 4.72 | 0.006 | 0.040 |
+| bf16 weights, f32 KV | 3.91e-03 | 4.16 | 0.007 | 0.025 |
+| **f32 weights, bf16 KV** | **4.95e-04** | 0.54 | 0.001 | 0.005 |
+| bf16, Hadamard forced f32 | 4.41e-03 | 4.72 | 0.006 | 0.040 |
+
+**The bf16 KV cache costs 8x less error than bf16 weights** while buying essentially all of
+the throughput. That is the whole finding.
+
+**Forcing the Hadamard MLP to f32 changes the logits by nothing at all** — the row is
+identical to five significant figures. Not a broken probe: bf16 GEMMs on the tensor cores
+already accumulate in f32, so an "f32 Hadamard" whose result is rounded back to bf16 on the
+way out is the same computation XLA was already emitting. Useful negative result — it rules
+out the plan's ranked-#1 Stage 6 kernel as a *precision* lever, whatever it is worth for
+speed.
+
+### Two wrong turns, recorded
+
+1. **The reference's `_zcrms` is a real bf16 bug, but not this one.** `decode._zcrms` reduces
+   `mean(x**2)` in the input dtype while `_rms_unit` casts to f32 — so the reference's own
+   bf16 path drifts. `model._norm` fixes it (f32 reduction, explicit output dtype at every
+   call site). Necessary, but it was not what was costing the gate.
+2. **Keeping the mHC lane state in f32 did not help.** The `(B,S,4,512)` scan carry is the
+   model's only long-lived accumulator, so rounding it 27 times looked like the obvious
+   culprit. It is now f32 end to end — which is nearly free, since `x` is never an operand of
+   a weight GEMM — and the gate stayed at **17/24**, just on a different set of cases. The
+   error is distributed bf16 weight rounding, not one leaking component. Kept anyway: it is
+   free and it is the right structure.
+
+### Prefill: the opposite answer
+
+Same harness, `max_len=1024`, tok/s (the f32 column is the Stage 3c baseline, unchanged):
+
+| S | f32 / f32 | f32 / bf16 | bf16 / bf16 |
+|---|---|---|---|
+| 32 | 7,869 | 7,396 | 8,776 |
+| 64 | 15,048 | 13,790 | 17,113 |
+| 128 | 25,797 | 27,583 | 31,569 |
+| 256 | 43,180 | 48,233 | 56,451 |
+| 512 | **74,347** | 64,735 | **88,412** |
+
+**Prefill wants the weights in bf16, decode-at-batch wants the cache in bf16.** All-bf16 is
+1.19x on prefill at S=512 and uniformly better at every S; the mixed config is *worse* than
+f32 at S=512 (64,735 vs 74,347) — a cross-dtype attention read that XLA handles well in the
+decode shape and badly in the prefill shape. Both directions are measured, neither is
+explained here.
+
+Useful tok/s for a real 27-token prompt also improves: bucket 32 goes 6,639 -> 7,405.
+
+Consistent with the TF32 null result: bf16 helps prefill for its **bandwidth**, not its
+tensor-core throughput. TFLOP/s only reaches 7.71 against an ~82 TFLOP/s f32 peak (and far
+more in bf16), so this is still nowhere near FLOP-bound.
+
+**The plan's cuDNN prediction is falsified.** Stage 4 claimed bf16 "unlocks the existing
+`flash=True` cudnn path for prefill for free". It does not, and cannot: `__cudnn$fmha` does
+not appear anywhere in the optimized HLO of a bf16 prefill, because `model._attn_5d` has no
+flash branch at all. The flash path lives in the reference's `_attn_cached`, which the scan
+model replaced in Stage 2 in order to carry a 5-D cache. Adding a flash branch to `_attn_5d`
+is a real, separate piece of work — not a dtype consequence.
+
+### Correctness: what bf16 actually costs
+
+The plan's declared relaxation was "at most 1 divergence per 96x64 tokens, and only where the
+top-2 gap is <1e-2 relative". Measured against it:
+
+| config | gate | divergences |
+|---|---|---|
+| f32 / f32 | 24/24 | — |
+| f32 / bf16 | 22/24 | `plain01` step 24, gap 3.09e-03 (that generation's own minimum — a coin flip); `plain03` step 36, gap **4.90e-02** (11x its own minimum — a real flip) |
+| bf16 / bf16 | 17/24 | 6 of 7 at wide gaps |
+
+So **bf16 KV does not satisfy the declared gate** — two divergences where one was allowed, and
+one of them at a gap five times the threshold. It is not a coin flip that got unlucky. Stated
+plainly rather than relaxing the rule after the fact.
+
+That is a workload judgement, not a correctness bug: 1.84x at B=256 against 2 changed tokens
+in 2,304 on an adversarial prompt set. **The defaults therefore stay f32** (`Decoder(dtype=)`
+and `kv_dtype=` both default to f32, gated 24/24); bf16 is opt-in per configuration:
+
+```bash
+# decode at batch — the 1.84x
+-m needle2.gpu.bench_batched --arms scan --donate --chunk 16 --kv-dtype bf16
+# prefill — the 1.19x
+-m needle2.gpu.bench_prefill --dtype bf16
+# gate any configuration, with the near-tie allowance explicit
+-m needle2.gpu.golden check scan 16 <weights> <allow_near_ties> <kv>
+```
+
+### Where this leaves the targets
+
+| | target | now (f32, gated) | now (best bf16) |
+|---|---|---|---|
+| prefill | 60,000 tok/s | 74,347 | 88,412 |
+| decode B=256 | — | 14,180 | 26,060 |
+| decode B=1 | 8,000 tok/s | 452 | 440 |
+
+Prefill was already past target and is now 1.5x past it. Batch throughput has passed Needle
+1's 21,635 anchor. **Batch 1 has not moved and will not move on bytes** — it is launch-bound,
+and the remaining item that addresses it is fused attention (0.899 ms/token, 38.7%), on the
+way to one kernel per layer.

@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--precision", default="default",
                     help="default | tensorfloat32 | highest (jax_default_matmul_precision)")
+    ap.add_argument("--dtype", default="f32", choices=("f32", "bf16"))
+    ap.add_argument("--kv-dtype", default=None, choices=("f32", "bf16"))
     ap.add_argument("--real-tokens", type=int, default=0,
                     help="if set, pad this many real tokens up to each bucket and also "
                          "report useful tok/s")
@@ -56,8 +58,10 @@ def main():
     params, config, cfg, tok = run_forward.load_all()
     base_ids = tok.encode(run_forward.chat_prompt("What is the capital of France?"))
 
+    dts = {"f32": jnp.float32, "bf16": jnp.bfloat16}
+    kvd = a.kv_dtype or a.dtype
     print(f"backend {jax.default_backend()}  max_len={a.max_len}  "
-          f"precision={a.precision}\n")
+          f"precision={a.precision}  weights={a.dtype}  kv={kvd}\n")
     print(f"{'S':>6} {'ms':>9} {'tok/s':>10} {'GFLOP':>8} {'TFLOP/s':>9} "
           f"{'peak MB':>9} {'compile s':>10}")
     rows = []
@@ -66,7 +70,7 @@ def main():
             continue
         ids = (base_ids * (S // len(base_ids) + 1))[:S]
         dec = Decoder(params, config, max_len=a.max_len, pad_buckets=(S,),
-                      forward=forward_scan)
+                      forward=forward_scan, dtype=dts[a.dtype], kv_dtype=dts[kvd])
         t0 = time.perf_counter()
         out = dec._prefill(ids)
         jax.block_until_ready(out[0])
@@ -83,7 +87,8 @@ def main():
         print(f"{S:>6} {ms:>9.2f} {S / (ms / 1000):>10,.0f} {gflop:>8.1f} "
               f"{gflop / ms:>9.2f} {peak_gpu_mb():>9.0f} {compile_s:>10.1f}")
         rows.append(dict(S=S, ms=ms, tok_s=S / (ms / 1000), gflop=gflop,
-                         tflop_s=gflop / ms, precision=a.precision))
+                         tflop_s=gflop / ms, precision=a.precision,
+                         dtype=a.dtype, kv_dtype=kvd))
         del dec
 
     if a.real_tokens:

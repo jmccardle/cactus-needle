@@ -52,17 +52,29 @@ class Decoder:
     chunk : int
         0 (default) dispatches one forward per token. `k>0` runs decode as fused
         `k`-step blocks -- see `_fused`. Same token IDs, ~1.85x faster at batch 1.
+    dtype : jnp.dtype
+        Weight dtype, and through `model.compute_dtype` the model's compute dtype.
+        `bfloat16` requires `forward=model.forward_scan`; the reference forward hardcodes
+        an f32 embedding cast and would write f32 keys into a bf16 cache.
+    kv_dtype : jnp.dtype or None
+        KV cache dtype; defaults to `dtype`. Separate only so the cache can be measured
+        independently of the weights -- the two are the two halves of the memory traffic
+        and they do not have to move together.
     """
 
     def __init__(self, params, config, *, max_len=320, pad_buckets=(64, 128, 256),
                  dtype=jnp.float32, kv_window=0, forward=None, donate=False,
-                 chunk=0):
+                 chunk=0, kv_dtype=None):
         self.config = config
         self.max_len = int(max_len)
         self.pad_buckets = tuple(sorted(pad_buckets))
         self.dcfg = nd.decode_cfg(config, kv_window)
         self.params = jax.tree.map(lambda x: jnp.asarray(x, dtype), params)
+        self.dtype = dtype
+        self.kv_dtype = kv_dtype or dtype
         self.head_dim = config.d_model // config.num_heads
+        # rope stays f32 whatever the compute dtype: `apply_rope` computes in the cos/sin
+        # dtype and casts back on the way out, so this is a free f32 island.
         self.cos, self.sin = nd.precompute_rope_freqs(
             self.head_dim, self.max_len, config.rope_theta)
         # Donating the two cache arguments (positional 3 and 4) lets XLA write the new
@@ -89,6 +101,11 @@ class Decoder:
         # twice"). Give K and V their own storage.
         if self.donate and k is v:
             v = jnp.zeros_like(k)
+        if k.dtype != self.kv_dtype:
+            # `init_kv_cache` hardcodes f32. The cache is the largest single read at
+            # batch (4.5 GB/step at B=256/max_len=320 in f32), so this is the line the
+            # dtype stage exists for.
+            k, v = jnp.zeros(k.shape, self.kv_dtype), jnp.zeros(v.shape, self.kv_dtype)
         return k, v
 
     def _fused(self, k):

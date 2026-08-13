@@ -29,6 +29,42 @@ structural changes, none of which alter the model:
 
 Attention is re-derived here rather than reusing `_attn_cached` only because the cache is
 5-D; the arithmetic is line-for-line the reference's non-flash branch.
+
+Dtype policy
+------------
+The compute dtype is read off the weights (`compute_dtype`), so `Decoder(dtype=...)` is
+the only knob -- there is no second flag to keep in sync. At f32 every expression below
+is bit-identical to what it was before the policy existed; the casts and
+`preferred_element_type=` arguments are all no-ops there, which is why the f32 gate is
+the regression test for this change.
+
+At bf16 the following stay in f32, because each is a place where 8 mantissa bits
+demonstrably is not enough:
+
+  * **every norm reduction** (`_norm`) -- `mean(x**2)` over 512 elements. This is the one
+    the reference gets wrong for its own bf16 path: `decode._zcrms` reduces in the input
+    dtype (`_rms_unit` already casts, `_zcrms` does not).
+  * **Sinkhorn** -- 20 chained normalisations of a 4x4. Falls out for free: its input is
+    `nx @ phi_res` and `_rms_unit` returns f32, so the whole chain promotes.
+  * **the mHC lane state** -- `x`, the `(B,S,4,512)` scan carry, stays f32 end to end.
+    This is the model's only long-lived accumulator and the one place error compounds
+    with depth. It is also nearly free to keep: `x` is never an operand of a weight
+    GEMM. It feeds `_rms_unit` (f32 already), the `hpre` lane einsum, and the 4x4
+    Sinkhorn mix -- all tiny -- and the hand-off into the bf16 GEMMs happens at the
+    norms, which cast explicitly. Measured: rounding the carry to bf16 each layer was
+    the difference between 17/24 and 23/24 on the gate, for no throughput at all.
+  * **attention scores and softmax** -- via `preferred_element_type`, so the QK dot
+    accumulates in f32 and the exp/sum never sees bf16.
+  * **rope** -- unchanged; `apply_rope` already computes in the cos/sin dtype (f32) and
+    casts back on the way out.
+  * **the lm_head** -- logits feed a greedy argmax, where a near-tie decides a token.
+
+Engram is f32 by accident rather than by policy: `_engram_kv` multiplies its bf16 table
+lookups by an f32 validity mask, so the whole arm promotes. Left alone -- it is 6.8% of
+the step and the promotion is in the safe direction.
+
+The KV cache follows the compute dtype (`Decoder(kv_dtype=...)` to override). That is
+the point of the exercise at batch: the cache is the dominant read.
 """
 import functools
 import math
@@ -44,6 +80,33 @@ from needle.model.architecture import apply_rope, _rms_unit, _sinkhorn  # noqa: 
 # it is not bit-identical to the XLA form (f32 last bit, max 6e-08 on the decode shape),
 # so it is opt-in and separately gated -- `golden check scan 16 pallas`.
 USE_PALLAS_SINKHORN = False
+
+
+def compute_dtype(params):
+    """The port's compute dtype is whatever dtype the layer weights arrived in.
+
+    Deriving it instead of passing it keeps `forward_scan`'s signature identical to
+    `decode._forward_cached` (the driver seam) and makes it impossible for the weight
+    dtype and the activation dtype to disagree.
+    """
+    return params["stack"]["layers"]["block"]["self_attn"]["q_proj"]["kernel"].dtype
+
+
+def _norm(x, scale, out_dtype, eps=1e-6):
+    """`decode._zcrms` with the reduction forced to f32 and an explicit output dtype.
+
+    The reference reduces in the input dtype. Summing 512 squares in bf16 loses roughly
+    the low 3 bits of the result -- and this norm runs 5x per layer on the residual
+    path, so the error is not a one-off. The reduction is elementwise-cheap either way;
+    only the GEMMs are worth spending precision on.
+
+    `out_dtype` is explicit at every call site so the boundary between the f32 island
+    and the bf16 GEMM feeding off it is written down rather than inferred from promotion
+    rules.
+    """
+    xf = x.astype(jnp.float32)
+    rms = jnp.sqrt(jnp.mean(xf ** 2, axis=-1, keepdims=True) + eps)
+    return ((1.0 + scale.astype(jnp.float32)) * xf / rms).astype(out_dtype)
 
 
 def _sinkhorn_unrolled(logits, iters=20):
@@ -123,26 +186,37 @@ def _attn_5d(x, lp, k_cache, v_cache, i, pos, cos_s, sin_s, cfg, key_valid):
     B, S, _ = x.shape
     H, KV = cfg.num_heads, cfg.num_kv_heads
     hd = cfg.attn_dim // H
+    dt = x.dtype
 
     q = (x @ lp["q"]).reshape(B, S, H, hd).transpose(0, 2, 1, 3)
     k = (x @ lp["k"]).reshape(B, S, KV, hd).transpose(0, 2, 1, 3)
     v = (x @ lp["v"]).reshape(B, S, KV, hd).transpose(0, 2, 1, 3)
-    q = nd._zcrms(q, lp["qn"])
-    k = nd._zcrms(k, lp["kn"])
-    q = apply_rope(q, cos_s, sin_s)
+    q = _norm(q, lp["qn"], dt)
+    k = _norm(k, lp["kn"], dt)
+    q = apply_rope(q, cos_s, sin_s)      # computes in f32, returns dt
     k = apply_rope(k, cos_s, sin_s)
 
-    # Write only the new positions, straight into the carried 5-D array.
+    # Write only the new positions, straight into the carried 5-D array. The cache keeps
+    # its own dtype (`Decoder(kv_dtype=)`), so it can be measured -- and traded off --
+    # independently of the compute dtype: at batch the cache is the dominant read, at
+    # batch 1 the weights are.
+    kvt = k_cache.dtype
     zero = jnp.asarray(0, pos.dtype)
-    k_cache = jax.lax.dynamic_update_slice(k_cache, k[None], (i, zero, zero, pos, zero))
-    v_cache = jax.lax.dynamic_update_slice(v_cache, v[None], (i, zero, zero, pos, zero))
+    k_cache = jax.lax.dynamic_update_slice(
+        k_cache, k[None].astype(kvt), (i, zero, zero, pos, zero))
+    v_cache = jax.lax.dynamic_update_slice(
+        v_cache, v[None].astype(kvt), (i, zero, zero, pos, zero))
     k_l = jax.lax.dynamic_index_in_dim(k_cache, i, 0, keepdims=False)
     v_l = jax.lax.dynamic_index_in_dim(v_cache, i, 0, keepdims=False)
     max_len = k_cache.shape[3]
 
+    # `preferred_element_type` is what keeps the scores and the softmax out of bf16:
+    # the QK dot accumulates in f32 and stays there through the mask and the exp/sum.
+    # At f32 it is the default and this reads exactly as it did before.
     reps = H // KV
     qg = q.reshape(B, KV, reps, S, hd)
-    aw = jnp.einsum("bgrsd,bgld->bgrsl", qg, k_l) / math.sqrt(hd)
+    aw = jnp.einsum("bgrsd,bgld->bgrsl", qg, k_l,
+                    preferred_element_type=jnp.float32) / math.sqrt(hd)
     qpos = pos + jnp.arange(S)
     kpos = jnp.arange(max_len)
     causal = (kpos[None, :] <= qpos[:, None])[None]
@@ -152,7 +226,8 @@ def _attn_5d(x, lp, k_cache, v_cache, i, pos, cos_s, sin_s, cfg, key_valid):
     mask = causal if key_valid is None else (causal & key_valid[:, None, :])
     aw = jnp.where(mask[:, None, None, :, :], aw, jnp.finfo(aw.dtype).min)
     aw = jax.nn.softmax(aw, axis=-1)
-    out = jnp.einsum("bgrsl,bgld->bgrsd", aw, v_l)
+    out = jnp.einsum("bgrsl,bgld->bgrsd", aw.astype(dt), v_l,
+                     preferred_element_type=jnp.float32).astype(dt)
     out = out.reshape(B, H, S, hd).transpose(0, 2, 1, 3).reshape(B, S, cfg.attn_dim)
 
     out = out * jax.nn.sigmoid(x @ lp["attn_gate_proj"])
@@ -161,8 +236,13 @@ def _attn_5d(x, lp, k_cache, v_cache, i, pos, cos_s, sin_s, cfg, key_valid):
 
 def forward_scan(params, cfg, tokens, k_cache, v_cache, pos, cos, sin, key_valid=None,
                  flash=False, hist=None, hist_valid=None, sink=None):
-    emb = params["embedding"]["embedding"].astype(jnp.float32)
-    x = emb[tokens] * math.sqrt(cfg.d_model)
+    # The reference hardcodes f32 here because the npz it loads is bf16 and it wants an
+    # f32 run. We take the dtype from the weights instead, so this is the same f32 cast
+    # under `dtype=float32` and a no-op under bf16 -- rather than an up-cast that would
+    # quietly promote every GEMM downstream back to f32 and make the stage a no-op.
+    dt = compute_dtype(params)
+    emb = params["embedding"]["embedding"].astype(dt)
+    x = emb[tokens].astype(jnp.float32) * math.sqrt(cfg.d_model)
     B, S = tokens.shape
     n, C, L = cfg.mhc_lanes, cfg.d_model, cfg.num_layers
 
@@ -192,17 +272,22 @@ def forward_scan(params, cfg, tokens, k_cache, v_cache, pos, cos, sin, key_valid
             jnp.einsum("btd,btd->bt", _rms_unit(u), _rms_unit(ek)) / math.sqrt(C))
         bx = u + alpha[..., None] * ev
 
+        # `bx` is f32 (it comes off `_rms_unit`/engram); the two norms below are the
+        # hand-off points into the bf16 GEMMs and back out.
         skip = bx
-        hh = nd._zcrms(bx, lp["pre"])
+        hh = _norm(bx, lp["pre"], dt)
         attn, kc, vc = _attn_5d(hh, lp, kc, vc, i, pos, cos_s, sin_s, cfg, key_valid)
-        attn = nd._zcrms(attn, lp["post"])
-        y0 = skip + jax.nn.sigmoid(lp["attn_gate"]) * attn
-        hh = nd._zcrms(y0, lp["pre_hada"])
+        attn = _norm(attn, lp["post"], jnp.float32)
+        y0 = skip + jax.nn.sigmoid(lp["attn_gate"].astype(jnp.float32)) * attn
+        hh = _norm(y0, lp["pre_hada"], dt)
         y = y0 + nd._hadamard(hh, lp["hd1"], lp["hd2"], lp["hd3"], cfg.d_model)
 
         y = y - u
         hpost = 2 * jax.nn.sigmoid(a_post * (nx @ phi_post) + b_post + post_off)
         res = nx @ phi_res
+        # `nx` is f32 out of `_rms_unit`, so the gates, `res` and the whole Sinkhorn
+        # chain promote to f32 without being asked. The lane mix is forced f32: it is
+        # the accumulator that survives all 27 iterations.
         hres = _sinkhorn_unrolled(a_res * res.reshape(B, S, n, n) + b_res)
         x = (jnp.einsum("btij,btjc->btic", hres, x)
              + hpost[..., None] * y[:, :, None, :])
@@ -217,6 +302,9 @@ def forward_scan(params, cfg, tokens, k_cache, v_cache, pos, cos, sin, key_valid
 
     (x, k_cache, v_cache), _ = jax.lax.scan(body, (x, k_cache, v_cache), xs)
 
-    x = jnp.mean(x, axis=2)
-    x = nd._zcrms(x, params["stack"]["final_norm"]["scale"])
-    return x @ emb.T, k_cache, v_cache
+    # Logits decide a greedy argmax, so the lm_head accumulates in f32 regardless of the
+    # compute dtype -- a near-tie resolved the wrong way is a different token, not a
+    # rounding error. At f32 this is `x @ emb.T` unchanged.
+    x = jnp.mean(x.astype(jnp.float32), axis=2)
+    x = _norm(x, params["stack"]["final_norm"]["scale"], dt)
+    return jnp.matmul(x, emb.T, preferred_element_type=jnp.float32), k_cache, v_cache

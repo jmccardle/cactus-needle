@@ -117,7 +117,11 @@ def prompts():
     return out
 
 
-def _decoder(dtype=None, max_len=512, arm="reference", chunk=0):
+_DTYPES = {"f32": "float32", "bf16": "bfloat16",
+           "float32": "float32", "bfloat16": "bfloat16"}
+
+
+def _decoder(dtype=None, max_len=512, arm="reference", chunk=0, kv_dtype=None):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "extract"))
     import jax.numpy as jnp
     import run_forward
@@ -132,6 +136,13 @@ def _decoder(dtype=None, max_len=512, arm="reference", chunk=0):
         raise SystemExit(
             f"unknown arm {arm!r}; expected 'reference', 'scan' or 'pallas'")
 
+    if isinstance(dtype, str):
+        dtype = getattr(jnp, _DTYPES[dtype])
+    if isinstance(kv_dtype, str):
+        kv_dtype = getattr(jnp, _DTYPES[kv_dtype])
+    if jnp.bfloat16 in (dtype, kv_dtype) and forward is None:
+        raise SystemExit("bf16 needs the scan arm; the reference forward pins f32")
+
     params, config, cfg, tok = run_forward.load_all()
     # ONE bucket, deliberately. The prefill pad length is part of the gate's definition:
     # padding to 128 vs 256 changes the shapes XLA reduces over, which flips near-ties
@@ -139,7 +150,8 @@ def _decoder(dtype=None, max_len=512, arm="reference", chunk=0):
     # test. The longest golden prompt is 215 tokens, so 256 covers every case with a
     # single compile.
     dec = Decoder(params, config, max_len=max_len, pad_buckets=(PAD_BUCKET,),
-                  dtype=dtype or jnp.float32, forward=forward, chunk=chunk)
+                  dtype=dtype or jnp.float32, kv_dtype=kv_dtype, forward=forward,
+                  chunk=chunk)
     return dec, tok, run_forward
 
 
@@ -163,7 +175,7 @@ def build(arm="reference"):
 
 
 def check(dtype=None, max_len=512, label=None, allow_near_ties=0, arm="reference",
-          chunk=0):
+          chunk=0, kv_dtype=None):
     """Compare a decoder against the golden token IDs.
 
     `allow_near_ties` is the declared bf16 relaxation: at most N divergences, and only
@@ -172,9 +184,12 @@ def check(dtype=None, max_len=512, label=None, allow_near_ties=0, arm="reference
     path = golden_path()
     if not path.exists():
         raise SystemExit(f"no golden set at {path}; run `build` on this backend first")
-    label = label or (f"{arm}+chunk{chunk}" if chunk else arm)
+    label = label or "+".join(
+        [arm] + ([f"chunk{chunk}"] if chunk else [])
+        + ([f"w:{dtype}"] if dtype else []) + ([f"kv:{kv_dtype}"] if kv_dtype else []))
     g = json.loads(path.read_text())
-    dec, tok, rf = _decoder(dtype=dtype, max_len=max_len, arm=arm, chunk=chunk)
+    dec, tok, rf = _decoder(dtype=dtype, max_len=max_len, arm=arm, chunk=chunk,
+                            kv_dtype=kv_dtype)
 
     npass, fails = 0, []
     for name, case in g["cases"].items():
@@ -203,7 +218,13 @@ if __name__ == "__main__":
     if cmd == "build":
         build(arm=sys.argv[2] if len(sys.argv) > 2 else "reference")
     else:
-        # `check [reference|scan] [chunk]`
+        # `check [reference|scan|pallas] [chunk] [f32|bf16] [allow_near_ties] [kv dtype]`
+        # The near-tie allowance is the plan's one declared relaxation and it is for the
+        # bf16 stage only, so it is an explicit argument rather than a dtype-dependent
+        # default -- an f32 run that needs it is a bug, not a rounding difference.
         raise SystemExit(check(
             arm=sys.argv[2] if len(sys.argv) > 2 else "reference",
-            chunk=int(sys.argv[3]) if len(sys.argv) > 3 else 0))
+            chunk=int(sys.argv[3]) if len(sys.argv) > 3 else 0,
+            dtype=sys.argv[4] if len(sys.argv) > 4 else None,
+            allow_near_ties=int(sys.argv[5]) if len(sys.argv) > 5 else 0,
+            kv_dtype=sys.argv[6] if len(sys.argv) > 6 else None))
