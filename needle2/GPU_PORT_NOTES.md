@@ -759,3 +759,158 @@ of the step — not worth spending the compile budget on.
 - **The thing to actually watch** when writing fused attention is body size: keep the
   sequential loop as a Pallas/Triton `for` over blocks rather than a Python unroll, or ptxas
   compile time becomes the bottleneck long before runtime does.
+
+---
+
+## Stage 6 recon — what fused attention is actually worth, and what Stage 2 cost it
+
+Motivating claim: *"`__cudnn$fmha` being absent means XLA's fused-MHA rewrite never fires, and
+attention is your #1 line at 38.7%. Stage 2 bought 1.81x and 17x compile — and closed the door
+on a fused attention kernel you'd otherwise have gotten for free from the pattern matcher."*
+
+Both halves are wrong, in opposite directions, and the measurements that show why also relocate
+the whole opportunity. Probes: `attn_probe.py` (standalone core), `attn_split.py` (in-model
+split ablation), `prefill_flash.py` (restored flash branch), all in the session scratchpad.
+
+### The flash path was never a pattern matcher, and never touched decode
+
+`decode._attn_cached:92-96` is an **explicit** `jax.nn.dot_product_attention(...,
+implementation="cudnn")` call, not a pattern XLA rewrites into. `__cudnn$fmha` is absent from
+our HLO for the simple reason that nothing calls it — there is no rewrite that "never fires".
+
+More important, that branch is gated `if flash and S > 1` (`decode.py:79`), and `flash=True` is
+passed from exactly one site, `_make_rollout`'s prefill call (`decode.py:316`). It attends the
+freshly computed `q/k/v` with an `S x S` mask and never reads `k_cache_l` at all. So it could
+not have applied to the decode step under any circumstances. **Stage 2 closed a prefill door,
+not the decode one**, and the 0.899 ms / 38.7% decode-attention line was never eligible.
+
+### The 38.7% headline overstates the fusable prize by 2.6x
+
+`ablate_gpu.py`'s `no_attn` arm removes the whole block — q/k/v/o GEMMs, the gate projection,
+rope, the q/k norms, both cache writes, *and* the score/softmax/AV core. A fused attention
+kernel replaces only the last of those. Splitting it (batch 1, f32, `max_len=320`, fused
+K=16 loop, base 2.331 ms):
+
+| arm | ms/step | delta | share |
+|---|---|---|---|
+| base | 2.331 | — | — |
+| `no_softmax` — mask + softmax removed | 2.161 | 0.170 | 7.3% |
+| `read_only` — full cache read, no attention math | 2.120 | 0.211 | 9.1% |
+| `cudnn` — real `dot_product_attention`, bf16 | 2.285 | 0.046 | 2.0% |
+| `no_core` — scores + softmax + AV removed | 1.982 | 0.349 | **15.0%** |
+| `no_attn` — whole block removed | 1.425 | 0.906 | 38.9% |
+
+**At batch 1 a perfect fused attention kernel is worth 15%, not 38.7%.** The other 24 points are
+GEMMs and elementwise work it does not touch. cuDNN captures 2 of the 15 — it is one launch
+either way, and batch 1 is launch-bound, which is the same conclusion bf16 reached in Stage 4.
+
+### At batch the ablation inverts — and then dissolves
+
+B=256, `max_len=320`, 30 steps, donated, chunk 16 (prompt 8 tok / 64 bucket; the 256 bucket
+asks for 8.95 GiB at prefill and OOMs before a step runs):
+
+| arm | f32 KV ms | bf16 KV ms | bf16 KV tok/s |
+|---|---|---|---|
+| base | 18.045 | 9.919 | 25,810 |
+| `no_softmax` | 17.951 | — | — |
+| `cudnn` (transposing the cache each layer) | — | 9.141 | 28,004 |
+| `cudnn_lay` (layout-native timing probe) | — | 8.491 | 30,151 |
+| `read_only` | 9.320 | 6.484 | 39,483 |
+| `no_core` | 3.583 | — | — |
+| `no_attn` | 2.353 | — | — |
+
+The attention core is 80% of the f32 step. But `read_only` — which reads both caches end to end
+and does no attention math — is already 65% of the bf16 step. So the removable *arithmetic* is
+9.919 - 6.484 = 3.4 ms, and cuDNN captures 1.4 of it. The rest is traffic, and traffic is not an
+attention problem:
+
+**Same work, only the buffer size changes** (B=256, bf16 KV, every row has 94 valid slots):
+
+| `max_len` | 128 | 192 | 320 | 512 |
+|---|---|---|---|---|
+| ms/step | 4.884 | 6.199 | 9.980 | 15.244 |
+| tok/s | **52,411** | 41,299 | 25,650 | 16,794 |
+
+Dead linear: **1.43 ms of real work + 0.0270 ms per cache slot.** At `max_len=320`, 86% of the
+step is scanning slots that are masked out and contribute nothing.
+
+**52,411 tok/s is 2x the best number this port has recorded (26,060) and needs no new code** —
+only sizing the cache to the workload, which is Stage 5(a), listed in the plan as free and still
+not done. It is a workload knob, not a free lunch: 128 fits *this* row (64 pad + 30 steps) and
+nothing longer.
+
+The strategic point: **a prefix-aware fused kernel and right-sizing `max_len` chase the same
+gigabytes.** Right-sizing gets them for nothing but needs the length known up front; a kernel
+gets them dynamically, which is what a mixed-length serving path actually needs. Do the free one
+first — it also tells you how much is left to win.
+
+### Restoring the prefill flash branch: measured, 1.5-1.8x at batch
+
+Re-added to `_attn_5d` for `S > 1` (`prefill_flash.py`, ~25 lines). The mask equivalence holds
+because the prompt occupies cache slots `[0, n)` and the query block starts at cache position 0,
+so causal-plus-`key_valid` is exactly cuDNN's `PADDING_CAUSAL` with `q_seqlen = kv_seqlen = n`.
+That equivalence is what would break for a chunked extend, where the block starts at `pos > 0`
+and cuDNN's top-left causal alignment is wrong.
+
+bf16, `max_len=1024`, tok/s:
+
+| | S=128 | S=256 | S=512 | S=1024 |
+|---|---|---|---|---|
+| B=1 base | 34,408 | 60,096 | 98,529 | 151,874 |
+| B=1 +flash | 38,435 | 69,657 | 99,840 | 156,281 |
+| B=16 base | 143,703 | 145,545 | 141,243 | — |
+| B=16 +flash | **228,043** | **259,324** | **214,333** | — |
+
+**1.5-1.8x at B=16, 1.01-1.13x at B=1.** Batch 1 prefill is launch-bound like everything else
+here; the win is the `(B,KV,reps,S,max_len)` score tensor, which is 537 MB at B=32/S=512 and
+which cuDNN never materialises.
+
+Gate: **23/24**, diverging only on `plain11` step 17 — the documented 8.8e-04 near-tie that the
+Pallas Sinkhorn arm flips and that flakes under autotuning. Not token-exact, but not a new
+failure either; it is the same single coin flip, and it is the declared near-tie class.
+
+### Two API traps worth writing down
+
+1. **Never pass cuDNN a boolean `mask=`.** `combine_bias_and_mask` turns it into a materialised
+   `(B,N,T,S)` *bias* — re-creating the score-sized tensor the kernel exists to avoid. Standalone
+   core at B=32/S=512: 288.4 us with `key_value_seq_lengths`, 1223.6 us with the equivalent
+   boolean mask. **4.2x for using the obvious argument.** Our masks are always a contiguous
+   prefix `[0, pos]`, so `key_value_seq_lengths` expresses them exactly, with no tensor at all.
+2. **Layout is a Stage-2 decision that does cost something.** cuDNN wants BSNH; our 5-D cache is
+   `(L,B,KV,max_len,hd)` — heads before sequence — so every layer transposes. Measured at 0.65 ms
+   of a 9.14 ms step (7%), by comparing against a reshape-instead-of-transpose timing probe.
+   Storing the cache as `(L,B,max_len,KV,hd)` removes it; the DUS becomes `(i,0,pos,0,0)`, still
+   a contiguous write. This is the one previous architecture decision that genuinely constrains a
+   fused attention kernel, and it is cheap to undo.
+
+### cuDNN on Ada: available everywhere we need it
+
+`check_is_flash_attention` (`jax/_src/cudnn/fused_attention_stablehlo.py:353`) requires only
+head dim `<= 128` on pre-Hopper and `% 8 == 0`; ours is 64. Verified running at S=1 decode and
+S=512 prefill with GQA 8/4. Standalone attention core, us:
+
+| shape | xla einsum f32 | xla einsum bf16 | dpa cudnn bf16 |
+|---|---|---|---|
+| decode B=1 | 30.2 | 21.1 | 35.7 |
+| decode B=256 | 196.8 | 193.6 | 296.0 |
+| prefill B=1 S=512 | 42.6 | 36.3 | 40.0 |
+| prefill B=32 S=512 | 2,786.9 | 2,207.8 | **288.4** |
+
+cuDNN wins the prefill shape by 9.7x and *loses* the decode shape. That is the expected shape of
+flash attention: it removes an `S x S` intermediate, and at decode S is 1 so there is nothing to
+remove. Note also that `key_value_seq_lengths` did not buy prefix-proportional decode reads —
+`cudnn` at 9.141 ms sits above `read_only` at 6.484, so whatever it skips does not become a win.
+
+### Revised ordering
+
+1. **Right-size `max_len`** — free, 2x at B=256, no numerics change. Nothing else on this list
+   competes.
+2. **Restore the flash branch for `S > 1`** — 1.5-1.8x batched prefill, ~25 lines, 23/24 on the
+   known tie. Needs bf16 q/k/v, which is a per-call cast, not a model dtype change.
+3. **Reorder the KV cache to `(L,B,max_len,KV,hd)`** — 7%, and a prerequisite for anything
+   cuDNN-shaped being efficient later.
+4. **Pallas fused decode attention** — honest ceiling is base to `read_only`: 1.53x at B=256,
+   1.10x at batch 1. Only worth more than that if it is *prefix-aware*, and then it is competing
+   with item 1 for the same gigabytes.
+5. **Batch 1 remains a kernel-count problem.** cuDNN moved it 2%. Nothing in this section changes
+   the Stage 3c conclusion that the only lever there is one kernel per layer.
