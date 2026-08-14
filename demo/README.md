@@ -38,6 +38,13 @@ EOF\n               terminator
 The reply is the completion (itself JSON) followed by a lone `EOF` line on
 stdout. Diagnostics and timings go to stderr, so stdout stays parseable.
 
+A turn the engine could not serve — `needle_complete` returning negative, or a
+reply that filled the 64 KiB buffer and was therefore clipped — writes the
+`EOF` line *without* a completion line before it, says why on stderr, and makes
+the process exit non-zero. The session continues to the next request. Half a
+JSON reply is worse than none, and a served turn always emits a line first,
+even an empty one, so the two are distinguishable without parsing.
+
 ```sh
 { tr -d '\n' < tools_example.json; echo
   echo "dim the kitchen lights to 10"; echo EOF
@@ -58,7 +65,7 @@ automatic, and `needle_reset` is the lever.
 | `needle_load` | tears down any context, rebuilds from the blob. Full model swap. |
 | `needle_init` | builds the grammar, **tokenizes and prefills the system prefix + tool schemas**, records `prefix_len`, then builds the ToolRAG embedding store |
 | `needle_reset` | rewinds the KV stream to `prefix_len` and clears turn history. **Not** a teardown. |
-| `needle_complete` | appends one user turn and generates |
+| `needle_complete` | appends one user turn and generates; returns the token count, or negative on failure |
 
 So "store the KV cache and resume after the tool definitions" is what the engine
 already does. `needle_init` once, then `needle_reset` per request, is the whole
@@ -138,7 +145,7 @@ of grammar enforcement and cannot be recovered by it.
 `needle_init` cost also scales with tool count, because the embedding store runs
 a forward pass per tool. `--tool-index path` caches that across runs.
 
-## Two undocumented contracts
+## Three undocumented contracts
 
 1. **`needle_load` does not copy the blob.** `Cact::base_` retains the pointer
    and tensors are read straight out of your buffer — the same zero-copy design
@@ -149,6 +156,16 @@ a forward pass per tool. `--tool-index path` caches that across runs.
 2. **`needle_load` must precede `needle_init`.** `needle_init` only consults the
    embedded weights when no context exists yet, so calling it first silently
    pins the built-in model and your `.cact` is ignored.
+
+3. **`needle_complete` does not report truncation.** It returns the number of
+   tokens generated — 55 for the 389-byte reply above, exactly `max_new_tokens`
+   when generation runs to the cap, 0 when nothing was decoded — and negative
+   on failure, writing `{"type":"error",...}` into your buffer. But the reply is
+   decoded in full and *then* clipped to `out_capacity - 1` and terminated, so
+   the count is identical whether it fitted or not. A buffer filled to its last
+   byte is the only evidence available, which is why this demo treats one as
+   truncated. Passing `out_capacity` of 0 leaves the buffer untouched, not
+   terminated.
 
 ## Exit behaviour
 

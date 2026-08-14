@@ -102,14 +102,18 @@ static void strip_eol(char *s)
 }
 
 /* Read prompt lines until a line reading exactly "EOF". Returns a malloc'd
- * string (caller frees), or NULL if stdin ended before the terminator. */
-static char *read_prompt(void)
+ * string (caller frees), or NULL for either of two failures the caller must
+ * not conflate: stdin ended before the terminator, which is a protocol error
+ * in the input, and an allocation failure, which is not. *nomem tells them
+ * apart. */
+static char *read_prompt(int *nomem)
 {
     char   *body = NULL, *line = NULL;
     size_t  body_len = 0, cap = 0;
     ssize_t got;
     int     saw_eof_marker = 0;
 
+    *nomem = 0;
     while ((got = getline(&line, &cap, stdin)) >= 0) {
         char *tmp;
         size_t add;
@@ -118,8 +122,10 @@ static char *read_prompt(void)
         if (strcmp(line, "EOF") == 0) { saw_eof_marker = 1; break; }
 
         add = strlen(line);
+        /* realloc leaves body valid on failure, so freeing it here is the
+         * correct release and not a double free. */
         tmp = realloc(body, body_len + add + 2);
-        if (!tmp) { free(body); free(line); return NULL; }
+        if (!tmp) { free(body); free(line); *nomem = 1; return NULL; }
         body = tmp;
         if (body_len) body[body_len++] = '\n';
         memcpy(body + body_len, line, add);
@@ -129,7 +135,11 @@ static char *read_prompt(void)
     free(line);
 
     if (!saw_eof_marker) { free(body); return NULL; }
-    if (!body) { body = malloc(1); if (body) body[0] = '\0'; }
+    if (!body) {
+        body = malloc(1);
+        if (!body) { *nomem = 1; return NULL; }
+        body[0] = '\0';
+    }
     return body;
 }
 
@@ -212,7 +222,7 @@ int main(int argc, char **argv)
     while (!g_interrupted) {
         char  *prompt;
         double t0, t_setup, t_gen;
-        int    reused;
+        int    reused, nomem, ntok, served;
 
         /* ^D (EOF) or ^C both land here and fall through to the cleanup
          * below. A signal arriving mid-generation is not acted on until the
@@ -251,21 +261,64 @@ int main(int argc, char **argv)
             note("req %d  reset  %.3f ms", request, t_setup);
         }
 
-        prompt = read_prompt();
+        prompt = read_prompt(&nomem);
         if (!prompt) {
             if (g_interrupted) break;   /* ^C while reading: not an error */
-            fprintf(stderr, "request %d: stdin ended before EOF marker\n", request);
+            if (nomem)
+                fprintf(stderr, "request %d: out of memory reading prompt\n", request);
+            else
+                fprintf(stderr, "request %d: stdin ended before EOF marker\n", request);
             rc = 1;
             break;
         }
 
         out[0] = '\0';
         t0 = now_ms();
-        needle_complete(prompt, opt_max_tokens, out, OUT_CAP);
+        ntok = needle_complete(prompt, opt_max_tokens, out, OUT_CAP);
         t_gen = now_ms() - t0;
 
-        fputs(out, stdout);
-        fputc('\n', stdout);
+        /* The return is a token count -- 55 for a 389-byte reply here, and
+         * exactly opt_max_tokens when generation runs to the cap. Zero is not
+         * an error: it is what a non-positive max_new_tokens produces, and out
+         * still holds a well-formed envelope. Negative is the failure, and the
+         * engine writes its own diagnosis into out (`{"type":"error",...}`),
+         * which is the only account of what went wrong.
+         *
+         * Truncation is in neither: the whole reply is decoded and then the
+         * copy is clipped to out_capacity-1 and terminated, so the token count
+         * is the same whether it fitted or not. A full buffer is the only
+         * evidence there is. That test is conservative -- a reply of exactly
+         * OUT_CAP-1 bytes fits losslessly and is reported anyway -- which at
+         * 64 KiB against a few hundred bytes of real reply costs nothing. */
+        served = 1;
+        if (ntok < 0) {
+            fprintf(stderr, "request %d: needle_complete failed (%d): %s\n",
+                    request, ntok, out);
+            served = 0;
+        } else if (strlen(out) == (size_t)(OUT_CAP - 1)) {
+            fprintf(stderr, "request %d: reply truncated at %d bytes; "
+                            "raise OUT_CAP or lower --max\n", request, OUT_CAP - 1);
+            served = 0;
+        }
+
+        /* A bad turn is not obviously fatal to a REPL, and here it is provably
+         * recoverable: the failure the engine actually raises is per-call, it
+         * leaves the context intact, and the next request rewinds the KV
+         * stream anyway -- a following request that supplies a tools line
+         * re-inits and succeeds. So report and take the next request rather
+         * than abandon a session that still works. rc carries it to the exit
+         * status, which is the durable signal.
+         *
+         * Nothing but the terminator goes to stdout: half a JSON reply is
+         * worse than none. The framing still closes, so a reader waiting on
+         * EOF does not hang, and the absent line is itself unambiguous -- a
+         * served turn always writes a line first, even an empty one. */
+        if (served) {
+            fputs(out, stdout);
+            fputc('\n', stdout);
+        } else {
+            rc = 1;
+        }
         fputs("EOF\n", stdout);
         fflush(stdout);
 
