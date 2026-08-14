@@ -14,6 +14,7 @@ cd "$(dirname "$0")"
 SHARDS=${1:-6}
 LIMIT=${2:-}
 OUT=${OUT:-/tmp/needle2_arms}
+ARMS=${ARMS:-base,jump,spec,both,switch}
 VENV=/storage/needle-e1/repo/.venv/bin/python
 
 mkdir -p "$OUT"
@@ -28,7 +29,7 @@ export JAX_PLATFORMS=cpu
 
 for i in $(seq 0 $((SHARDS - 1))); do
   $VENV -u bench_arms.py run \
-      --shard "$i/$SHARDS" --out "$OUT/rows.$i.jsonl" \
+      --shard "$i/$SHARDS" --out "$OUT/rows.$i.jsonl" --arms "$ARMS" \
       ${LIMIT:+--limit "$LIMIT"} > "$OUT/log.$i.txt" 2>&1 &
 done
 wait

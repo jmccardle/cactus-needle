@@ -40,9 +40,11 @@ Needle 2 has its own documentation and does not follow the conventions below:
   overturn.
 - `needle2/gpu/README.md` — question → module map for the port.
 - Grammar-constrained decoding and speculation live in `needle2/extract/`
-  (`bench_grammar.py`, `bench_arms.py`) and are written up in
+  (`bench_grammar.py`, `bench_arms.py` — five toggleable arms, `bench_arms.py report`
+  also prints the host-cost model) and are written up in
   `REVERSE_ENGINEERING_REPORT.md` §11. Note §11.5's warning about unanchored JSON-Schema
-  `pattern`, which makes the grammar *slower* than no grammar.
+  `pattern`, which makes the grammar *slower* than no grammar, and §11.7's correction of
+  the earlier "host masking is a net loss at every batch size" claim — it is not.
 
 The two share this repo and a name, and nothing else. Weights, tokenizer vocabulary
 (8192 for Needle 2), architecture, and training pipeline are all different. `needle/`'s CLI,

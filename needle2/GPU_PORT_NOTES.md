@@ -46,10 +46,11 @@ golden set). Continuous batching is the fix and is open item 1.
 `needle2/gpu/README.md` maps every module to the question it answers.
 
 **Decoding-side levers** (grammar jump-ahead, prompt-lookup speculation) are measured at
-the end of this file and written up in `REVERSE_ENGINEERING_REPORT.md` §11.5–§11.6. Short
-version: 1.66x combined, not the 1.92x the two factors suggest, and the grammar half is
-blocked behind a device-side mask because host masking costs as much as the whole step at
-B=256.
+the end of this file and written up in `REVERSE_ENGINEERING_REPORT.md` §11.5–§11.7. Short
+version: 1.66x combined, not the 1.92x the two factors suggest, because the two are
+redundant inside the tool call and only speculation touches the think block. After host
+cost the grammar arms land at 1.22–1.36x against speculation's 1.41x — so the grammar
+costs throughput rather than earning it, and buys 40% -> 86% schema validity with it.
 
 **Two standing caveats a reader will otherwise trip on:**
 
@@ -1614,6 +1615,12 @@ be the whole story:
 | jump-ahead | 28.3 | 9.3 | 37.7 | **1.00x** | **2.46x** | 1.36x |
 | speculation | 22.5 | 13.9 | 36.4 | **1.26x** | 1.65x | 1.41x |
 | both | 22.5 | 8.3 | 30.8 | 1.26x | 2.77x | **1.66x** |
+| switch | 22.5 | 9.3 | 31.9 | 1.26x | 2.46x | 1.61x |
+
+`switch` speculates through the think block, then turns speculation off and hands the
+tool call to the grammar alone. The regions compose exactly — it is `spec`'s think plus
+`jump`'s call to the decimal — because the think prefix is token-identical in all five
+arms. It loses on passes and wins on host cost; see "What it actually costs" below.
 
 **Three things the plan did not account for.**
 
@@ -1625,21 +1632,47 @@ be the whole story:
    9.0 tokens inside the tool call alone; with the grammar on that falls to 1.5, because
    the grammar has already forced them. Complementary by region, redundant within it.
    1.36 x 1.41 = 1.92x on paper; **1.66x measured**. Do not multiply these.
-3. **Host-side grammar masking is a net loss at every batch size**, which is what decides
-   the build order. `fill_next_token_bitmask` costs 16.7 us/row (measured, 8192 vocab,
-   10-tool tight grammar) and is O(B), while the step is strongly sublinear in B. Adding
-   the 1.37 ms round-trip that breaks the fused K-step loop:
+3. **The host cost is real but it is charged to a quarter of the passes, not all of
+   them.** `fill_next_token_bitmask` costs 16.7 us/row (measured, 8192 vocab, 10-tool
+   tight grammar) and is O(B), while the step is strongly sublinear in B, and the 1.37 ms
+   round-trip breaks the fused K-step loop. But the grammar is only *live* between
+   `<tool_call>` and `</tool_call>` — 9.3 of 37.7 passes — so the think block stays fused
+   in every arm, and forced runs skip the mask entirely (jump masks on 0.70 of its call
+   passes, not on all of them).
 
-   | B | step ms | +round-trip | +mask | step cost | net at 1.66x |
-   |---|---|---|---|---|---|
-   | 1 | 1.69 | 1.37 | 0.02 | 1.82x | **0.91x** |
-   | 32 | 2.17 | 1.37 | 0.53 | 1.88x | **0.88x** |
-   | 256 | 4.30 | 1.37 | 4.28 | 2.31x | **0.72x** |
+### What it actually costs — correcting an earlier conclusion
 
-   At B=256 the grammar masking alone (4.28 ms) costs as much as the entire GPU step
-   (4.30 ms). Overlapping the mask with the forward — both depend only on the token
-   committed at t-1, so they are concurrent — recovers B=256 to roughly break-even. Only
-   a device-side mask realises the 1.36x.
+An earlier version of this section charged the round-trip and the mask on *every* step
+and concluded "host-side grammar masking is a net loss at every batch size" (0.72–0.91x).
+**That was the worst case, not this workload, and the conclusion reverses.** Charging the
+round-trip to call passes only, and each mask individually (`bench_arms.py report`, which
+now prints this model):
+
+| arm | B=1 | B=32 | B=256 |
+|---|---|---|---|
+| jump-ahead | 1.13x | 1.13x | 1.09x |
+| speculation | **1.41x** | **1.41x** | **1.41x** |
+| both | 1.36x | 1.34x | 1.22x |
+| switch | 1.30x | 1.30x | **1.24x** |
+
+**Host-in-the-loop grammar is a modest net win.** A device-side mask is still worth
+building and still raises the ceiling, but it is no longer a prerequisite for the grammar
+to pay for itself — which is the part of the build order that changes.
+
+**`switch` overtakes `both` at large batch.** Under `both`, every speculated token inside
+the call is argmax'd under the mask to verify it, so its mask count (8.6) exceeds its call
+passes (8.3) — masking is the one O(B) term in the step, and it grows until it outweighs
+the 1.05 passes speculation saves there. Crossover is around B~128: `both` below, `switch`
+above. Both are token-identical to `jump`, so this is a cost choice and never a quality one.
+
+**Nothing beats plain speculation on speed** (1.41x flat, no host state, any batch size).
+That is the honest framing: **~0.1–0.2x of throughput is what the 40% -> 86% schema-validity
+guarantee costs.** Speed is the wrong reason to run the grammar.
+
+Two caveats the model does not carry: a multi-token block costs ~1 step at B=1
+(launch-bound) but more at B=256, so every accelerated arm is flattered at large B; and the
+fused K-step loop overshoots the `<tool_call>` boundary (at chunk 16 a 22.5-pass think
+block bills as 32), though that hits `base` too (51.3 -> 64).
 
 The step-count win itself *is* batch-invariant, which was worth checking and is not
 obvious: resampling the measured per-row pass counts gives 1.36x at B=1 and 1.37x at
@@ -1652,10 +1685,14 @@ shortens every row rather than a lucky subset, so the batch maximum scales with 
    so it composes with the fused K-step loop as it stands. Unchanged from the earlier
    recommendation, and now measured on a real workload rather than replayed against the
    golden set.
-2. **Grammar jump-ahead.** 1.36x alone, +0.25x on top of speculation, and blocked behind a
-   device-side mask before any of it is real. The validity result (40% -> 86% schema-valid)
-   does not depend on the speed question and may justify it on its own.
-3. **Fused mHC block**, unchanged — the only route to another order of magnitude.
+2. **Grammar jump-ahead, region-switched** (`switch`: speculate the think block, hand the
+   call to the grammar). 1.61x on passes and 1.24–1.30x after host cost, so it is **no
+   longer blocked** on a device-side mask — that was the earlier conclusion and it was
+   wrong. Ship `both` if serving batch < ~128, `switch` above. The validity result
+   (40% -> 86% schema-valid) does not depend on the speed question at all.
+3. **Device-side mask**, demoted from prerequisite to optimisation: it removes the
+   round-trip and the O(B) term, taking the grammar arms to their full 1.61–1.66x.
+4. **Fused mHC block**, unchanged — the only route to another order of magnitude.
 
 ### A KV-cache bug, fixed
 

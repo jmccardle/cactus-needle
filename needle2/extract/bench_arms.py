@@ -39,15 +39,18 @@ _ROOT = str(pathlib.Path(__file__).resolve().parents[2])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-ARMS = ("base", "jump", "spec", "both")
+ARMS = ("base", "jump", "spec", "both", "switch")
 EOS_ID = 1
 CALL_START, CALL_END = 10, 11
 
 
-def generate(r, prompt, *, llg=None, spec=None, max_new=192, mask_bm=None):
+def generate(r, prompt, *, llg=None, spec=None, max_new=192, mask_bm=None,
+             spec_regions=("think", "call")):
     """One decode, with either/both accelerations, attributing passes to think/call.
 
-    `spec` is `(n, k)` or None. Returns `(ids, stats)`.
+    `spec` is `(n, k)` or None. `spec_regions` gates *where* speculation is allowed to
+    propose, which is what the `switch` arm uses: speculate through the `<think>` block,
+    then hand the tool call over to the grammar alone. Returns `(ids, stats)`.
 
     The block fed per pass is always `[nxt] + extra`, where `extra` is a grammar-forced
     run (certain, no verification) or a lookup proposal (verified, prefix kept). Feeding
@@ -99,7 +102,8 @@ def generate(r, prompt, *, llg=None, spec=None, max_new=192, mask_bm=None):
                 extra, forced = list(ff), True
                 for t in extra:
                     m.consume_token(t)
-        if not extra and spec is not None and len(out) < max_new:
+        if (not extra and spec is not None and reg in spec_regions
+                and len(out) < max_new):
             extra = list(lookup_propose(seq, len(seq), spec[0], spec[1]))
             st["proposed"] += len(extra)
 
@@ -165,8 +169,12 @@ def _run(args):
     llg = needle2_llg.Needle2LLG(r.tok, r.V, ts.schemas_tight())
     bm = allocate_token_bitmask(1, llg.lltok.vocab_size)
     spec = (args.ngram, args.k)
-    cfg = {"base": (None, None), "jump": (llg, None),
-           "spec": (None, spec), "both": (llg, spec)}
+    ALL = ("think", "call")
+    cfg = {"base":   (None, None, ALL),
+           "jump":   (llg,  None, ALL),
+           "spec":   (None, spec, ALL),
+           "both":   (llg,  spec, ALL),
+           "switch": (llg,  spec, ("think",))}   # speculate, then hand over to the grammar
     arms = [a for a in ARMS if a in args.arms.split(",")]
 
     out = open(args.out, "w", buffering=1)
@@ -174,10 +182,10 @@ def _run(args):
     for idx, (domain, query, expected) in enumerate(ex):
         prompt = run_forward.chat_prompt(f"<tools>{tools_json}</tools>\n{query}")
         for arm in arms:
-            g, s = cfg[arm]
+            g, s, sr = cfg[arm]
             t1 = time.perf_counter()
             ids, st = generate(r, prompt, llg=g, spec=s, max_new=args.max_new,
-                               mask_bm=bm)
+                               mask_bm=bm, spec_regions=sr)
             text = r.tok.decode([t for t in ids if t != EOS_ID])
             call = bc.parse_call(text)
             sc = ts.score_call(domain, call)
@@ -211,7 +219,7 @@ def _report(paths):
     # it cannot change the output. The grammar is supposed to change it -- that is the
     # 40% -> 84% validity result -- so base vs jump is not an equality to check.
     print(f"n={len(keys)} prompts, arms={list(by)}")
-    for a, ref in (("spec", "base"), ("both", "jump")):
+    for a, ref in (("spec", "base"), ("both", "jump"), ("switch", "jump")):
         if a in by and ref in by:
             bad = [k for k in keys if by[a][k]["ids"] != by[ref][k]["ids"]]
             print(f"losslessness {a} == {ref}: "
@@ -253,6 +261,55 @@ def _report(paths):
         print(f"\ncomposition: jump {j:.2f}x, spec {s:.2f}x, both {t:.2f}x")
         print(f"  if they were multiplicative: {j*s:.2f}x   "
               f"actual/multiplicative = {t/(j*s):.0%}")
+
+    _cost_model(by, keys, mean)
+
+
+# Measured elsewhere in the port; see GPU_PORT_NOTES.
+STEP_MS = {1: 1.69, 32: 2.17, 256: 4.30}      # bench_serving, f32 weights / bf16 KV
+ROUNDTRIP_MS = 1.37                            # host round-trip that breaks the fused loop
+MASK_MS = 0.0167                               # fill_next_token_bitmask, per row, per mask
+
+
+def _cost_model(by, keys, mean):
+    """Passes are not the cost. Host masking is O(B) and the GPU step is sublinear in B.
+
+    The earlier version of this model (GPU_PORT_NOTES, "Host-side grammar masking is a
+    net loss") charged every row a mask on every step. That is the worst case, not this
+    workload: the mask only fires between `<tool_call>` and `</tool_call>`, and forced
+    runs skip it entirely, so a row is masked on `mask_calls/passes` of its steps -- 17%
+    for `jump`. Charging the measured rate is what makes `switch` legible, because
+    switching speculation off inside the call is a *mask-rate* trade, not a pass trade.
+    """
+    host = {"base": False, "spec": False, "jump": True, "both": True, "switch": True}
+    print(f"\n=== cost model: GPU step + host round-trip + host mask, per generation ===")
+    print("  The round-trip is charged to *call* passes only: the grammar is not live")
+    print("  until `<tool_call>`, so the think block stays in the fused K-step loop in")
+    print("  every arm. Masks are charged individually -- `both` issues more than one")
+    print("  per pass, because each speculated token is verified against the mask.")
+    print(f"\n{'arm':<8s}{'think':>7s}{'call':>7s}{'masks':>7s}{'/call pass':>11s}"
+          + "".join(f"{'B=' + str(B):>10s}" for B in STEP_MS))
+    print("-" * 74)
+    ref = {B: mean([by["base"][k]["passes"] for k in keys]) * STEP_MS[B] for B in STEP_MS}
+    for a in ARMS:
+        if a not in by:
+            continue
+        pt = mean([by[a][k]["passes_think"] for k in keys])
+        pc = mean([by[a][k]["passes_call"] for k in keys])
+        mc = mean([by[a][k]["mask_calls"] for k in keys])
+        cells = []
+        for B, sm in STEP_MS.items():
+            t = (pt + pc) * sm
+            if host[a]:
+                t += pc * ROUNDTRIP_MS + mc * B * MASK_MS
+            cells.append(f"{ref[B] / t:>9.2f}x")
+        print(f"{a:<8s}{pt:>7.1f}{pc:>7.1f}{mc:>7.1f}{mc / pc:>11.2f}"
+              + "".join(cells))
+    print("\n  caveats: (a) a multi-token block costs ~1 step at B=1 (launch-bound) but")
+    print("  more at B=256, so the grammar/spec arms are flattered at large B; (b) the")
+    print("  think block only stays fused if the K-step loop can run to the `<tool_call>`")
+    print("  boundary, and with chunk=16 it overshoots it -- 22.5 think passes bill as 32.")
+    print("  (b) hits `base` too (51.3 -> 64), so it is not a grammar-specific tax.")
 
     print(f"\n=== per domain, total speedup ===")
     print(f"{'domain':<22s} " + " ".join(f"{a:>8s}" for a in ARMS if a in by))

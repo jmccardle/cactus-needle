@@ -1065,9 +1065,72 @@ prompts.
 1.66× is the decoding-side ceiling on this workload, and only the speculation half
 touches the think block. Composed with the landed Pallas Sinkhorn, 592 tok/s → ~985 —
 **conditional on keeping the host off the critical path**, which is the binding
-constraint, not the pass count. See the batch analysis: at B=256 host masking costs
-4.27 ms against a 4.30 ms step, so the grammar half needs a device-side mask before any
-of this is real. Speculation has no such problem — it needs no host state at all.
+constraint, not the pass count. Speculation has no such problem — it needs no host state
+at all. The grammar does, and §11.7 prices it properly.
+
+### 11.7 Region-switched: speculate through the think block, hand the call to the grammar
+
+`both` runs speculation everywhere and lets the grammar take precedence where it forces.
+The alternative is to switch cleanly at the `<tool_call>` boundary: speculate through the
+think block, then turn speculation *off* and let the grammar own the tool call alone.
+That gives up the 1.5 tokens speculation still earns inside the call, and buys back every
+host mask it was spending to verify them. `bench_arms.py --arms switch` measures it (the
+`switch` rows of `arms_results_n200.jsonl`, same 200 examples).
+
+| arm | think | call | total | **total sp** | masks/gen | masks per call pass |
+|---|---|---|---|---|---|---|
+| base | 28.3 | 22.9 | 51.3 | 1.00× | 0.0 | — |
+| jump | 28.3 | 9.3 | 37.7 | 1.36× | 6.5 | 0.70 |
+| spec | 22.5 | 13.9 | 36.4 | 1.41× | 0.0 | — |
+| both | 22.5 | 8.3 | 30.8 | **1.66×** | 8.6 | 1.04 |
+| switch | 22.5 | 9.3 | 31.9 | 1.61× | **6.5** | **0.70** |
+
+The regions compose exactly: `switch` = `spec`'s think + `jump`'s call, to the decimal,
+and this was predictable from the existing rows before the arm was written — the think
+prefix is token-identical in all five arms, because the grammar does not engage until
+`<tool_call>` is emitted. `switch`'s `accepted_call` is 0.0 and its `forced_call` is back
+to jump's 13.9, so the separation is clean rather than approximate. `switch == jump`
+token-for-token on all 200 prompts, so it inherits the grammar's 86 % schema validity in
+full; the choice between `both` and `switch` is purely a cost choice, never a quality one.
+
+**In passes `switch` loses (1.61× vs 1.66×) and it never wins a single row — 0/200.** It
+cannot: it is `both` with a mechanism removed. What it buys is a **24 % cut in host mask
+calls**, and specifically it drops the per-*token* masking `both` needs — under `both`
+every speculated token inside the call must be argmax'd under the mask to be verified,
+which is why its mask count (8.6) exceeds its call passes (8.3). `switch` masks 0.70× per
+call pass; `both` masks 1.04×.
+
+#### Pricing it: the earlier "net loss at every batch size" was wrong
+
+§11.6 and the first version of the `GPU_PORT_NOTES` table charged the host round-trip and
+the mask on *every* step. That is the worst case, not this workload — **the grammar is
+live for only ~25 % of the passes**, and the think block can stay in the fused K-step loop
+in every arm. Charging the round-trip to call passes only, and each mask individually:
+
+| arm | B=1 | B=32 | B=256 |
+|---|---|---|---|
+| jump | 1.13× | 1.13× | 1.09× |
+| spec | **1.41×** | **1.41×** | **1.41×** |
+| both | 1.36× | 1.34× | 1.22× |
+| switch | 1.30× | 1.30× | **1.24×** |
+
+Two things change. **Host-in-the-loop grammar is a modest net win, not a loss** (jump
+1.09–1.13×, not 0.72–0.91×) — a device-side mask is still worth building, but it is no
+longer a prerequisite for the grammar to pay for itself. And **`switch` overtakes `both`
+at B=256** (1.24× vs 1.22×), because `both`'s extra masks are the one O(B) term in the
+step and they grow until they outweigh the 1.05 passes they save. The crossover is a
+batch-size question, not a design question: `both` below ~128, `switch` above.
+
+Neither beats plain `spec` (1.41× flat, no host state) on speed at any batch size. That
+is the honest framing of the grammar's cost: **~0.1–0.2× of throughput is what the
+40 % → 86 % schema-validity guarantee costs**, and `switch` is the cheapest way to buy it
+at scale. Speed is the wrong reason to run the grammar; it was never the reason.
+
+Two caveats the model does not carry. A multi-token block costs ~1 step at B=1
+(launch-bound) but more at B=256, so every accelerated arm is flattered at large B. And
+the fused K-step loop overshoots the `<tool_call>` boundary — at chunk 16, a 22.5-pass
+think block bills as 32 — though that hits `base` too (51.3 → 64) so it is not a
+grammar-specific tax.
 
 ---
 
