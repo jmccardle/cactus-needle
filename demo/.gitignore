@@ -1,0 +1,7 @@
+# Built artifact
+needle_repl
+
+# Cactus's prebuilt engine (14 MB, carries their base weights). Not our source.
+# Get it from the wheel in Cactus-Compute/needle2 -- see README.md.
+libneedle.so
+*.cact
