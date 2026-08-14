@@ -95,6 +95,46 @@ retrieval path just filters the list first and has to do it per turn. So if you
 want tools presented verbatim with prefix reuse, the supported way to get it is
 to stay at five tools or fewer. There is no flag.
 
+### It is the tool count, not the prompt size
+
+The table above varies count and size together, so it cannot separate them. They
+separate cleanly — same instrument, tool sets built to pull the two apart:
+
+| tools | bytes of schema | `kv prefix` |
+|---|---|---|
+| 4 tiny | 509 | 128 |
+| 5 tiny | 636 | 158 |
+| **5 verbose** | **6,911** | **2,045** |
+| **8 tiny** | **1,017** | **0** |
+| 12 tiny | 1,529 | 0 |
+| 3 verbose | 4,147 | 1,229 |
+
+**A 2,045-token schema stays cached at five tools; a 250-token one is dropped at
+eight.** The threshold is a hard count of six — reproduced in two unrelated tool
+families — and it ignores size entirely.
+
+That is worth knowing before copying the policy. It is backwards for exactly the
+case it fires on: eight tiny tools cost almost nothing to prefill and retrieval
+saves almost nothing, yet that is the configuration that loses the cache, while
+five verbose tools keep a 2,045-token prefix. A retention policy on token budget
+rather than tool count would not have this shape.
+
+### The retriever does not explain the threshold
+
+Worth stating because it is the obvious hypothesis and it is wrong. The
+retrieval half is reproduced from the weights in `../needle2/extract/toolrag.py`
+(see `REVERSE_ENGINEERING_REPORT.md` §14): it is `contrastive_head`, four probes
+pooling over every layer's hidden state, projected to 128-d and matched to the
+binary's own `--tool-index` vectors at 0.970 cosine. That reproduction says
+nothing about where the cutoff sits, and the count-vs-size result above is why —
+the embedder is indifferent to how many tools it is handed. Six is a policy
+constant in the engine, not a property of the model.
+
+The two halves do meet on one number. Retrieval keeps the right tool in its top
+3 for 99.5% of a 200-query benchmark, so the cost of the switch is not only the
+4.4× above but 0.5% of requests losing their tool outright — which is upstream
+of grammar enforcement and cannot be recovered by it.
+
 `needle_init` cost also scales with tool count, because the embedding store runs
 a forward pass per tool. `--tool-index path` caches that across runs.
 

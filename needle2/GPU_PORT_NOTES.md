@@ -1824,8 +1824,13 @@ at the six-tool threshold (§14.4) it drops caching outright:
 | 5 | 202 | **59.1** |
 | 6 | 0 | **261.0** |
 
-4.4x, for a schema 20% larger. That reframes the 486 ms/request measured above: it is the
-ten-tool number, which is the *uncached* branch. The comparison at the top of this section
+4.4x, for a schema 20% larger. The trigger is a hard count of six and **not** prompt size:
+five verbose tools keep a 2,045-token cached prefix, eight tiny ones (~250 tokens) keep
+none. Do not copy that policy — it fires hardest where retrieval helps least. If the port
+gains a retention rule it should be a token budget.
+
+That reframes the 486 ms/request measured above: it is the ten-tool number, which is the
+*uncached* branch. The comparison at the top of this section
 is therefore GPU-with-no-prefix-cache against CPU-with-no-prefix-cache — fair as far as it
 goes, but neither side's best configuration.
 

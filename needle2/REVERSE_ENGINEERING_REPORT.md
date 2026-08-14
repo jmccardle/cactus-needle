@@ -1501,6 +1501,13 @@ opposite direction and by someone not looking for it: `demo/README.md` drives
 163 → 202 → **0** across 4 → 5 → 6 tools. Two independent instruments — an index
 file appearing, a prefix length collapsing — put the switch in the same place.
 
+Neither instrument, note, *explains* the six. That reproduction is of the
+embedder, and the embedder is indifferent to how many tools it is handed; the
+threshold turns out to be a hard count, independent of prompt size — 5 verbose
+tools keep a 2,045-token cached prefix while 8 tiny ones (~250 tokens) keep
+none. It is a policy constant in the engine. `demo/README.md`, "It is the tool
+count, not the prompt size", has the separation experiment.
+
 The `kv prefix` half is the more important finding and it is not visible from
 here at all: **ToolRAG and prefix caching are mutually exclusive in the shipped
 engine.** A per-query tool subset cannot be prefilled ahead of the query, so the
