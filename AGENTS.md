@@ -45,6 +45,13 @@ Needle 2 has its own documentation and does not follow the conventions below:
   `REVERSE_ENGINEERING_REPORT.md` §11. Note §11.5's warning about unanchored JSON-Schema
   `pattern`, which makes the grammar *slower* than no grammar, and §11.7's correction of
   the earlier "host masking is a net loss at every batch size" claim — it is not.
+- Tool retrieval (ToolRAG) is `needle2/extract/toolrag.py`, written up in
+  `REVERSE_ENGINEERING_REPORT.md` §14. The shipped binary's tool retriever is the
+  `contrastive_head` we already extract, verified to 0.97 cosine against the binary's own
+  `--tool-index` file; 99.5% top-3 on the same 200 examples the decoding arms use. It is a
+  prompt-side lever, so it composes with everything in §11 rather than competing with it —
+  but *not*, in the shipped engine, with KV prefix caching, which it disables outright at
+  six tools. `demo/README.md` has that half, measured through the C API.
 
 The two share this repo and a name, and nothing else. Weights, tokenizer vocabulary
 (8192 for Needle 2), architecture, and training pipeline are all different. `needle/`'s CLI,

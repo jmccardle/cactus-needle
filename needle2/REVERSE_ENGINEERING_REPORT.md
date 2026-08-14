@@ -300,6 +300,7 @@ Template is ChatML with `<think>`, `<tools>`, `<tool_call>`, `<tool_result>` pai
 | `probe_decode.py` | GDB hook on `cq_decode_row` in the stripped binary |
 | `bench_unpack.py` | footprint + one-time unpack cost |
 | `bench_decode.py` | per-token decode cost, packed vs unpacked |
+| `toolrag.py` | `--tool-index` format, the contrastive-head tool retriever, its accuracy (§14) |
 
 ```console
 objcopy -O binary --only-section=.rodata needle_embed.S.o w.bin
@@ -1393,3 +1394,163 @@ jump-forward, then KV-cache (already native). The measurements inverts most of i
 
 Run: `python3 bench_ablate.py`, `python3 bench_attrib2.py`,
 `python3 bench_roofline.py`, `python3 count_hlo.py`, `python3 bench_scaling.py`
+
+---
+
+## 14. ToolRAG: `contrastive_head` is the tool retriever
+
+§9.4 renamed tensors `#398`–`#400` from the guessed `tool_embed.*` to their
+producer-side names, `contrastive_head.{probes,proj,bias}`, and left it there.
+The guess was right about the role. This section closes it: that head **is** the
+tool retriever behind the binary's `--tool-index` flag, and it reproduces from
+the weights we already extract.
+
+### 14.1 The index file
+
+`--tool-index path` is documented only as "file holding this tool set's
+embeddings, reused when the schemas match". It is a small container,
+little-endian:
+
+| offset | bytes | field |
+|---|---|---|
+| `0x00` | 4 | magic `TCAC` |
+| `0x04` | 4 | version — `2` |
+| `0x08` | 4 | dim — `128` (`contrastive_dim`) |
+| `0x0C` | 4 | count |
+| `0x10` | 8 | schema fingerprint — the "when the schemas match" check |
+| `0x18` | `count × 128 × 4` | f32 vectors, **L2-normalised**, declaration order |
+
+Ten tools give exactly 5,144 bytes. The fingerprint changes with the tool set
+(`toolrag.py probe` prints one per k); nothing here depends on reproducing it.
+
+### 14.2 The embedder is one forward pass and a probe pool
+
+Read off `architecture.py:421` (`probe_pool`) and `:435` (`ContrastiveHead`),
+not off disassembly:
+
+1. `hidden_cells` runs the stack and stacks `x0` **plus all 27 block outputs**,
+   so `T` tokens produce `T × 28` cells of width 512.
+2. Four learned probes attend over all `T × 28` cells at once — softmax over the
+   flattened token-and-layer axis, scores scaled by `1/sqrt(d_model)` — giving
+   `4 × 512 = 2048`.
+3. `Dense(128)` on the concatenation, then L2 normalise.
+
+Pooling across **depth** as well as position is the part that would not be
+guessed, and it is why the retriever cannot be replaced by reading the final
+hidden state. Retrieval is then cosine over unit vectors. Tool vectors are
+computed once and cached in the index; only the query is embedded per request.
+
+The confidence head (`#401`–`#403`) is the same shape with 8 probes and
+`Dense(1)`, and it is the `confidence` field in the binary's JSON output.
+
+### 14.3 Verified against the binary's own index
+
+`toolrag.py verify`, our f32 vectors against the vectors the binary wrote for the
+same ten tools:
+
+| serialisation embedded | mean cos | min | max |
+|---|---|---|---|
+| **single tool object, compact JSON** | **0.9700** | 0.9552 | 0.9825 |
+| same, `json.dumps` default spacing | 0.7170 | 0.6417 | 0.7771 |
+| `"{name}: {description}"` | 0.7019 | 0.5685 | 0.8075 |
+| description alone | 0.7177 | 0.5770 | 0.8113 |
+| name alone | 0.6181 | 0.5100 | 0.7329 |
+
+The near-misses are the evidence that 0.97 is not a coincidence — every other
+serialisation sits near 0.70, which is roughly the similarity of two *unrelated*
+tools in this set (the off-diagonal of the index's own Gram matrix runs
+0.42–0.73). The residual 0.03 is consistent with the binary running W2A8 against
+our f32; that was not separately confirmed.
+
+The exported `bias` makes no difference at four decimals — the reference
+`ContrastiveHead` declares `use_bias=False`, so the slot is written and unused.
+
+### 14.4 When the binary turns it on, and how much it keeps
+
+Neither is a flag. Both fall out of declaring `k` tools and timing a
+single-token response (`toolrag.py probe`; the binary loads fast enough from
+`.rodata` that this is essentially TTFT):
+
+| tools | ms | index written |
+|---|---|---|
+| 1 | 100 | no |
+| 2 | 199 | no |
+| 3 | 295 | no |
+| 4 | 364 | no |
+| 5 | 440 | no |
+| 6 | 409 | **yes** |
+| 7 | 345 | yes |
+| 8 | 360 | yes |
+| 9 | 371 | yes |
+| 10 | 402 | yes |
+
+**Retrieval activates at six declared tools.** Below that the cost grows by
+~85 ms per tool declared — every schema is in the prompt. At and above it the
+cost stops growing, and the plateau sits at the height of the k=4–5 rows, i.e.
+it keeps about four or five tools' worth of prompt regardless of how many were
+offered.
+
+The plateau is not monotone (409, 345, 360, 371, 402), which is what a
+*similarity threshold* looks like rather than a fixed top-k — different pools
+put different numbers of tools over the line. Suggestive, not established; a
+fixed k with variable schema lengths would also wobble.
+
+**The same threshold falls out of the engine's own debug output**, from the
+opposite direction and by someone not looking for it: `demo/README.md` drives
+`libneedle` through its C API with `NEEDLE_DEBUG=1` and watches `kv prefix` go
+163 → 202 → **0** across 4 → 5 → 6 tools. Two independent instruments — an index
+file appearing, a prefix length collapsing — put the switch in the same place.
+
+The `kv prefix` half is the more important finding and it is not visible from
+here at all: **ToolRAG and prefix caching are mutually exclusive in the shipped
+engine.** A per-query tool subset cannot be prefilled ahead of the query, so the
+engine drops prefix reuse outright rather than partially — 59.1 ms/turn at five
+tools becomes 261.0 ms/turn at six, 4.4x for a schema 20% larger. Consequences
+for the port are under `GPU_PORT_NOTES.md`, "Can we cache the tool prefix
+instead?".
+
+### 14.5 Is it good enough to use
+
+`toolrag.py rank`, the same 200 examples the decoding arms use (§11), ranking
+all ten tool schemas per query:
+
+| | |
+|---|---|
+| top-1 | **97.5%** |
+| top-2 | 99.5% |
+| top-3 | **99.5%** |
+
+Per domain, only two are not perfect: `set_shipping_address` is 80% top-1 but
+100% top-3, and one `rate_product` query never reaches top-3 at all.
+
+That last case is the one to hold on to. A tool that retrieval drops is not a
+decoding error and the grammar cannot rescue it — §11's 40% → 86% validity
+result assumes the right schema is in the prompt. **Retention is a correctness
+knob that sits upstream of everything in §11**, and top-3 costs 0.5% of requests
+on this set.
+
+### 14.6 What it is worth
+
+Prompt length for this tool set, `<tools>…</tools>` plus the query:
+
+| tools kept | prompt tokens |
+|---|---|
+| 1 | 111 |
+| 3 | **291** |
+| 5 | 393 |
+| 10 | 719 |
+
+Serving consequences are in `GPU_PORT_NOTES.md` ("ToolRAG, and whether a fixed
+tool prefix can be cached"): 1.07x at B=1, **1.75x at B=32**, because the win is
+mostly `max_len` and not prefill.
+
+On the binary's own CPU deployment the accounting is not "worth more" but
+"forced", and §14.4 is why. The 486 ms/request measured over these 200 examples
+is the ten-tool configuration, i.e. ToolRAG on *and prefix caching off*; the same
+engine at five tools serves a turn in 59.1 ms. So for the binary, retrieval is
+what costs it the prefix cache, and it is worth paying only because a large tool
+inventory cannot be prefilled in the first place. **A port is not forced into
+that trade** — see the composition note in `GPU_PORT_NOTES.md`.
+
+Run: `python3 toolrag.py verify`, `python3 toolrag.py rank --k 3`,
+`python3 toolrag.py probe`

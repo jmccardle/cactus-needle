@@ -1,0 +1,2020 @@
+{
+ "k": 3,
+ "n": 200,
+ "tools": [
+  "schedule_event",
+  "convert_currency",
+  "set_shipping_address",
+  "rate_product",
+  "set_brightness",
+  "dial_phone",
+  "set_color",
+  "set_thermostat",
+  "set_waypoint",
+  "set_timer"
+ ],
+ "top1": 0.975,
+ "top3": 0.995,
+ "rows": [
+  {
+   "domain": "schedule_event",
+   "query": "Schedule a meeting for August 15th, 2026 at 2:30 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_waypoint",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Book an appointment on January 3rd, 2025 at 9:15 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Set up a conference call for December 25th, 2026 at midnight",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_shipping_address",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Remind me to call at March 21st, 2027 at 11:45 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Add to calendar: July 4th, 2025 at 10:00 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Schedule the interview for May 17th, 2026 at 3:45 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Book a dentist appointment on February 14th, 2024 at 8:30 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_thermostat",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Set a reminder for April 30th, 2025 at 5:15 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Schedule training session on June 1st, 2026 at 6:00 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_waypoint",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Add event: September 10th, 2024 at 12:00 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_waypoint",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Book travel for November 20th, 2027 at 7:30 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_shipping_address",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Schedule call on October 5th, 2025 at 4:00 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Set up meeting for January 31st, 2026 at 1:15 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_waypoint",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Remind me on December 31st, 2026 at 11:59 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Add to my calendar: August 8th, 2027 at 2:00 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Book the event on March 15th, 2025 at 9:45 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_waypoint",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Schedule workout for July 22nd, 2024 at 6:30 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_waypoint",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Set appointment on April 1st, 2026 at 11:30 AM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Remind me on May 5th, 2024 at 3:20 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_timer",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "schedule_event",
+   "query": "Schedule dinner reservation for November 11th, 2025 at 7:00 PM",
+   "rank": 0,
+   "top": [
+    "schedule_event",
+    "set_brightness",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 100 US dollars to euros",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "set_shipping_address",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "How much is 50 pounds in yen?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "rate_product",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 1250.5 euros to Canadian dollars",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "I have 25.99 Australian dollars, convert to Swiss francs",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 500 yuan to Indian rupees",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "How many Mexican pesos equal 75.50 US dollars?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "rate_product",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 200 pounds to Canadian dollars",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "set_color",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "What's 1000 yen in euros?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 5.5 Swiss francs to Indian rupees",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "How much is 300 Mexican pesos in pounds?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "rate_product",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 123.45 Australian dollars to yuan",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "I need to convert 750 euros to yen",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "set_color",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 89.99 Canadian dollars to pesos",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "What is 2000 rupees in Australian dollars?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 45 Swiss francs to US dollars",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "How many euros is 150 Mexican pesos?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "rate_product",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 333.33 yen to Chinese yuan",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "I want to convert 999 pounds to Indian rupees",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "set_color",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "Convert 12.5 US dollars to Australian dollars",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "rate_product",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "convert_currency",
+   "query": "How much is 650.75 Canadian dollars in Swiss francs?",
+   "rank": 0,
+   "top": [
+    "convert_currency",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Please ship to San Francisco, California 94103",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "set_waypoint",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Send it to New York City, NY 10001",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "convert_currency",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Deliver to Cambridge, Massachusetts 02139",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Ship to Houston, Texas 77001",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "convert_currency",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Send my order to Miami, Florida 33101",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Deliver to Seattle, Washington 98101",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "set_waypoint",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Please ship to Chicago, IL 60601",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "convert_currency",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Deliver my package to Phoenix, Arizona 85001",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Ship to Atlanta, Georgia 30303",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "set_waypoint",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Send to Cleveland, Ohio 44114",
+   "rank": 1,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Deliver to Hartford, Connecticut 06101",
+   "rank": 1,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Ship to Newark, New Jersey 07102",
+   "rank": 1,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Please deliver to Philadelphia, Pennsylvania 19101",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Shipping address: Detroit, Michigan 48201",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "set_waypoint",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Ship my order to Charlotte, North Carolina 28202",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Deliver to Denver, Colorado 80201",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "convert_currency",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Send it to Minneapolis, Minnesota 55401",
+   "rank": 1,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Ship to Manchester, New Hampshire 03101",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Deliver to Providence, Rhode Island 02903",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_shipping_address",
+   "query": "Please ship to Portland, Maine 04101",
+   "rank": 0,
+   "top": [
+    "set_shipping_address",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "I'd rate it a perfect 5 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Give this product 5 stars, absolutely amazing",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Best purchase ever, rate it 5 out of 5",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "convert_currency",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "This deserves the maximum rating of five stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "set_brightness",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Rate this a solid 4 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "I'd give it four stars, really good",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "convert_currency",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Pretty excellent, I'd say 4 out of 5",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "set_brightness",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Great product, rate it four stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "set_color",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "It's okay, I'd rate it 3 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Give this three out of five stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "convert_currency",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Not bad, not great - rate it three",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "set_color",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Average product, deserves 3 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Not very good, I rate it 2 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "convert_currency",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Disappointing, give it two out of five",
+   "rank": 3,
+   "top": [
+    "dial_phone",
+    "convert_currency",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Below average, rate this 2 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "I'd only give it two stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "convert_currency",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "This is terrible, rate it 1 star",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "set_color",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Worst product ever, one star",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Don't recommend, give it 1 out of 5 stars",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "dial_phone",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "rate_product",
+   "query": "Poor quality, deserves just one star",
+   "rank": 0,
+   "top": [
+    "rate_product",
+    "set_color",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Turn brightness all the way up",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Set the brightness to 75%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Dim the lights to 20 percent",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Half brightness",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Turn the display all the way down",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Max brightness",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Minimum brightness",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Set brightness to 30%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Brighten to 85 percent",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Dim to 10%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Set to 90 percent brightness",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Lower brightness to 15%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Increase brightness to 60%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Set the screen to 25 percent brightness",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Turn up the brightness to 95%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Reduce brightness to 5 percent",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Set brightness to 40%",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Make it brighter at 70 percent",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Turn down to 35 percent brightness",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_brightness",
+   "query": "Full brightness now",
+   "rank": 0,
+   "top": [
+    "set_brightness",
+    "set_color",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Call 415-555-0199",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_timer",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Dial (212) 555 0147",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Phone 8005551234",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Ring 617.555.0182",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Call me at (305) 555-0123",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_thermostat",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Dial the number 2025550145",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Phone 703.555.0198",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Ring up 5125550176",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Can you call (206) 555-0123?",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "schedule_event",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Please dial 303-555-0198",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_brightness",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Call 408 555 0147",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_timer",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Dial (360)5550182",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Phone 6145550145",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Ring this number: 404.555.0199",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Place a call to (720) 555 0123",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "schedule_event",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Dial 813 555-0147",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Call (415)555-0182",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "convert_currency",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Phone 5035550198",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Ring 972.555.0145",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_shipping_address",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "dial_phone",
+   "query": "Can you call (916) 555 0176?",
+   "rank": 0,
+   "top": [
+    "dial_phone",
+    "set_thermostat",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Set the color to #FF0000",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_brightness",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Change to red",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Set background to hex 1A2B3C",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Apply the color blue",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Use hex code #FF5733",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Make it green",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_thermostat",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Color this white",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "dial_phone",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Set to #3E5C76",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Apply black color",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "dial_phone",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Change to hex A94B4B",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Use yellow",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Set color to #C1121F",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "dial_phone",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Apply cyan",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "convert_currency",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Change background to #9E4244",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Use magenta",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "convert_currency",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Set to hex D4A574",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Make it orange",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "rate_product",
+    "set_shipping_address"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Color to #2A4858",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "dial_phone"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Apply purple",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_color",
+   "query": "Change to hex B89B88",
+   "rank": 0,
+   "top": [
+    "set_color",
+    "set_shipping_address",
+    "convert_currency"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set the thermostat to 50 degrees Fahrenheit",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Please set the temperature to 90F",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_color",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set thermostat to 50 Celsius",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Turn up the heat to 90 degrees Celsius",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Adjust the thermostat to 68 Fahrenheit",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Make it 72 degrees F",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_shipping_address",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set the temperature to 75F please",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_color",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "I want it at 55 degrees Fahrenheit",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Heat it up to 85F",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_brightness",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set heating to 70 degrees F",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_brightness",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Configure the thermostat to 21 Celsius",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Please adjust to 25 degrees C",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_brightness",
+    "rate_product"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set the room temperature to 30C",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Make it 18 degrees Celsius",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Turn up the thermostat to 32C",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set temperature to 28 Celsius",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Adjust to 60 degrees Fahrenheit",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_brightness",
+    "set_color"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Set the AC to 80F",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_brightness",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "I'd like 65 Fahrenheit please",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "convert_currency",
+    "set_timer"
+   ]
+  },
+  {
+   "domain": "set_thermostat",
+   "query": "Configure thermostat to 22C",
+   "rank": 0,
+   "top": [
+    "set_thermostat",
+    "set_timer",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set a waypoint at latitude 37.7749, longitude -122.4194",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Add a waypoint in Sydney",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Create a waypoint at latitude 51.5074, longitude -0.1278",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set waypoint at Tokyo",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Place a waypoint at latitude 40.7128, longitude -74.0060",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Add waypoint in Cairo",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set a waypoint at latitude -22.9068, longitude -43.1729",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Create a waypoint in Cape Town",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Waypoint at latitude 55.7558, longitude 37.6173",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set waypoint at Mumbai",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Create waypoint at latitude -33.9249, longitude 18.4241",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Add a waypoint in London",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Place waypoint at latitude 35.6762, longitude 139.6503",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set a waypoint in New York",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Waypoint at latitude 37.7749, longitude -122.4194",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Add waypoint in Rio de Janeiro",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set waypoint at latitude 30.0444, longitude 31.2357",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Create a waypoint in Moscow",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Place waypoint at latitude 19.0760, longitude 72.8777",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_waypoint",
+   "query": "Set waypoint in Cape Town",
+   "rank": 0,
+   "top": [
+    "set_waypoint",
+    "set_shipping_address",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Set a timer for 1 hour 30 minutes",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "set_thermostat",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Give me 45 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "2 and a half minutes",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "set_thermostat",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Countdown 10 minutes",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Set timer for 23 hours",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "set_thermostat",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "30 seconds please",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "set_waypoint",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "5 hours and 15 minutes",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Timer for 59 minutes",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "1 minute and 45 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "3 hours",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "set_thermostat",
+    "schedule_event"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Set a 12 hour timer",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "15 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_waypoint"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "2 hours 30 minutes 15 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "45 minutes and 59 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "1 hour and 1 minute",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_brightness"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "20 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "6 hours 45 minutes",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "59 minutes and 59 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Timer for 8 hours 30 minutes 45 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "schedule_event",
+    "set_thermostat"
+   ]
+  },
+  {
+   "domain": "set_timer",
+   "query": "Just 5 seconds",
+   "rank": 0,
+   "top": [
+    "set_timer",
+    "dial_phone",
+    "rate_product"
+   ]
+  }
+ ]
+}

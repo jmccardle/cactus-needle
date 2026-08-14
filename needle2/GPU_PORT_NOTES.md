@@ -52,6 +52,14 @@ redundant inside the tool call and only speculation touches the think block. Aft
 cost the grammar arms land at 1.22–1.36x against speculation's 1.41x — so the grammar
 costs throughput rather than earning it, and buys 40% -> 86% schema validity with it.
 
+**Prompt-side levers** (ToolRAG, prefix reuse) are at the end of this file under "ToolRAG,
+and whether a fixed tool prefix can be cached", with the retriever itself written up in
+`REVERSE_ENGINEERING_REPORT.md` §14. Short version: the shipped binary's tool retriever is
+`contrastive_head`, which is already in our weights; keeping the top 3 of 10 tools is 1.07x
+at B=1 and **1.75x at B=32**, and 99.5% of queries keep their tool. The shipped engine
+gives up prefix caching to get it (`demo/README.md`); a port need not, and that is the
+open design item.
+
 **Two standing caveats a reader will otherwise trip on:**
 
 1. **The gate is not comparable across processes.** XLA autotunes per process and that
@@ -72,12 +80,18 @@ now support"):
    unlocks mixed-length prompt batches.
 2. Right-size `max_len` in the shipped path (free, ~2x at B=256), then chunked bucketed
    decode.
-3. Restore the prefill flash branch for `S > 1` — 1.5–1.8x batched prefill, and it removes
+3. **ToolRAG** — 1.75x at B=32, and it is a special case of item 2: retrieval shortens the
+   prompt, which shortens `max_len`, which is where the win comes from. The retriever is
+   `contrastive_head`, already extracted and verified (§14); what is missing is the ranking
+   loop in the serving path, not a model. Costs 0.5% of requests their tool at top-3. Do it
+   with a canonical tool order so it can coexist with prefix caching — the shipped engine
+   cannot, and pays 4.4x per turn at the switchover.
+4. Restore the prefill flash branch for `S > 1` — 1.5–1.8x batched prefill, and it removes
    the score tensor that actually caps batch size. **Needs a call**; note its 23/24 was
    measured across processes, so caveat 1 applies to it.
-4. Device-side prompt-lookup speculation — ~1.4x single-stream, output-identical by
+5. Device-side prompt-lookup speculation — ~1.4x single-stream, output-identical by
    construction.
-5. KV cache reorder (7%), Pallas fused decode attention (1.53x ceiling), fused mHC block.
+6. KV cache reorder (7%), Pallas fused decode attention (1.53x ceiling), fused mHC block.
 
 ---
 
@@ -1701,3 +1715,145 @@ jump-forward: the emitted token was not written to `hist`, so the model conditio
 mangled context (`"to_code":"EUR"` emitted, `"to_code":"UR"` in the cache). It survived
 this long because the grammar forces most of the payload regardless, so only the cache was
 wrong. Fixed; §11.5 records what moved (validity, not pass counts).
+
+---
+
+## ToolRAG, and whether a fixed tool prefix can be cached
+
+Prompted by a like-for-like speed comparison against the shipped CPU binary, which turned
+up something the decode-side work had been quietly assuming away: **the binary and this
+port do not prefill the same prompt.** The binary retrieves a subset of the declared tools;
+we stuff all ten schemas in and prefill 719 tokens. Its 413 ms TTFT at its self-reported
+1,057 tok/s implies ~430 prompt tokens, which is what four or five of these schemas costs
+— consistent with §14.4, though the binary never reports a token count.
+
+### The comparison that surfaced it
+
+Vendor: `./needle --serve`, warm, one request at a time, over the same 200 examples the
+decoding arms use (§11). i5-12400, 6 cores. GPU: 4090, B=1, f32, the real 719-token tool
+prompt (**not** `bench_serving`'s built-in 27-token question — that one prefills a
+different request and its TTFT is not comparable).
+
+| | vendor CPU binary | base CUDA, B=1 | `switch` arm, B=1 |
+|---|---|---|---|
+| TTFT | 413 ms | **7.7 ms** | 7.7 ms |
+| prefill tok/s | 1,057 | 92,854 useful (95,049 padded) | — |
+| decode tok/s, think | 430 | 552 | 702 |
+| decode tok/s, call | 430 | 552 | 781 |
+| decode tok/s, overall | 430 | 552 | 736 |
+| **time to last token** | **486 ms** | **98.7 ms** | **76.5 ms** |
+
+Vendor TTFT is measured, not derived: relaunched with `--max 1` and timed over 40
+requests (412.9 ms mean, p10–p90 409–416), against 499.9 ms for the same 40 uncapped.
+The `switch` column multiplies measured pass counts (n=200, CPU harness) by the measured
+GPU step and host-cost model — neither the grammar nor speculation exists in the driver
+yet, so it is a projection, and the model charges speculation nothing on the assumption
+it lands device-side.
+
+**TTFT is the whole story and decode is not.** The 4090 is 54x faster to first token and
+1.3x faster per token; a 6-core i5 nearly keeps pace on the per-token axis because batch-1
+decode here is launch-bound, not bandwidth-bound. The two deployments then sit on opposite
+sides of the same request: 413 of the binary's 486 ms is prefill, while only 7.7 of our
+98.7 ms is. Every decode-side lever in §11 attacks the 92% that is ours; none of them
+would move the binary much.
+
+### The retriever is already in our weights
+
+Written up in `REVERSE_ENGINEERING_REPORT.md` §14. `contrastive_head` (`head0`) — four
+probes attending over every layer's hidden state at every position, projected to 128-d
+and L2-normalised — reproduces the binary's own `--tool-index` vectors to **0.970 mean
+cosine**, and ranks the right tool into the top 3 for **99.5%** of the 200 benchmark
+queries (97.5% top-1). The binary turns retrieval on at six declared tools and keeps
+about four or five tools' worth of prompt.
+
+### What it is worth here
+
+Same query, same everything, only the number of tool schemas in the prompt changed
+(719 → 291 tokens). `bench_serving` on both:
+
+| | 10 tools | top-3 | |
+|---|---|---|---|
+| TTFT B=1 | 7.7 ms | 5.6 ms | |
+| step B=1 | 1.81 ms | 1.73 ms | `max_len` 832 → 320 |
+| e2e B=1 | 98.7 ms | 92.6 ms | **1.07x** |
+| TTFT B=32 | 246.6 ms | 65.0 ms | 3.8x |
+| aggregate B=32 | 6,281 tok/s | 10,981 tok/s | **1.75x** |
+
+**At B=1 it roughly pays for itself and no more.** Retrieval costs one extra forward over
+the query — ~4 ms at a 32-bucket — against ~6 ms saved. The 1.75x at B=32 is the result,
+and note where it comes from: not prefill, but `max_len`, at ~0.027 ms per cache slot at
+B=256. ToolRAG is open item 2 (right-size `max_len`) arriving by a different route.
+
+B=256 OOMs on both prompts in the prefill graph, which is the score tensor open item 4
+removes, not a ToolRAG property.
+
+### Can we cache the tool prefix instead?
+
+`run_forward.chat_prompt` builds
+`<|im_start|>user\n<tools>…</tools>\n{query}<|im_end|>\n<|im_start|>assistant\n`, so for a
+fixed tool set the leading ~690 tokens are byte-identical across every request. Checked
+what would break exact reuse:
+
+- **Attention** is causal with absolute RoPE, and the shipped path runs `kv_window=0`
+  (`driver.py:69` → `decode_cfg`), so every `cfg.kv_window` guard is dead code. Prefix KV
+  is position-correct and independent of the suffix.
+- **Engram** looks back exactly `ENGRAM_CONV_TAPS(4) × max(orders)(3) = 12` tokens
+  (`decode.py:152`), and it reads `hist`/`hist_valid`, which the driver already carries at
+  full length. Restore those alongside the KV and the boundary is exact — a 12-token
+  effect, nothing global.
+- **mHC/Sinkhorn** is per-token, within-layer. No cross-token state.
+
+So it is a slice-write into buffers the driver already owns. The limit is what it buys:
+**TTFT only.** A cached prefix still occupies its cache slots, so the step does not move —
+7.7 ms of 98.7 at B=1, about 7.8%, and nothing at all at batch.
+
+### The vendor already does this, and it will not do both
+
+`demo/README.md` establishes from the C API — independently, and while this section was
+being written — that prefix reuse is not hypothetical in the shipped engine: `needle_init`
+prefills the system prefix *and* the tool schemas and records `prefix_len`, and
+`needle_reset` rewinds to it rather than tearing down. `needle_init` once, `needle_reset`
+per request, is the whole technique.
+
+The part that changes a recommendation is that **the engine will not run retrieval and
+prefix caching together.** A per-query subset cannot be prefilled ahead of the query, so
+at the six-tool threshold (§14.4) it drops caching outright:
+
+| tools | `kv prefix` | ms/turn |
+|---|---|---|
+| 5 | 202 | **59.1** |
+| 6 | 0 | **261.0** |
+
+4.4x, for a schema 20% larger. That reframes the 486 ms/request measured above: it is the
+ten-tool number, which is the *uncached* branch. The comparison at the top of this section
+is therefore GPU-with-no-prefix-cache against CPU-with-no-prefix-cache — fair as far as it
+goes, but neither side's best configuration.
+
+**A port is not forced into this trade, and that is the opportunity.** The obstruction is
+only that a tool's positions shift with whatever precedes it, so per-tool KV blocks do not
+reuse across different retrieved sets — top-3-of-10 is 120 distinct prefixes. Impose a
+canonical tool order and reuse the longest common prefix and both mechanisms compose: the
+cache covers whatever the retrieved sets agree on, retrieval still shortens `max_len`. The
+vendor's engine cannot express that because retrieval happens after `needle_init` has
+already committed a prefix.
+
+Until that exists, the split is **prefix caching for single-stream with a fixed tool set,
+ToolRAG at batch.**
+
+### Correction: the vendor decodes under a sliding window, we do not
+
+The container header records `kv_window_train = 256` and this port ignores it
+(`driver.py:69`, `kv_window=0`) — full attention over the whole prompt. The engine does
+not: its debug line is `needle: kv prefix 185 + window 256`, which against `decode.py`'s
+pairing of `kv_window` with `sink` (`:81-109`) reads as *pinned prefix as attention sink,
+plus a 256-token sliding window*. That inference is from the log line and the reference's
+shape, not from disassembly.
+
+If it is right, the two systems compared at the top of this section are not doing the same
+arithmetic per token, and our 552 tok/s against the binary's 430 is measured while
+attending to more context than it does. It also means a 719-token tool block is mostly
+outside the vendor's decode window regardless — one more reason retrieval is not optional
+for it, and a reason to check whether `kv_window=0` is costing us anything before treating
+the per-token gap as a kernel-quality result.
+
+Run: `python3 extract/toolrag.py verify | rank --k 3 | probe`
