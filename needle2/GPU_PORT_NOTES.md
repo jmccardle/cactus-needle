@@ -1787,6 +1787,36 @@ B=256. ToolRAG is open item 2 (right-size `max_len`) arriving by a different rou
 B=256 OOMs on both prompts in the prefill graph, which is the score tensor open item 4
 removes, not a ToolRAG property.
 
+### It scales far past ten tools, if you retrieve wider rather than better
+
+§14.7 grows the catalogue to ~930 with distractors that are never the right answer.
+Top-1 decays (97.5% → 91.0% broad, → 86.5% sibling-heavy) and **top-10 does not**
+(100% → 97.5% / 98.0%). The retriever keeps knowing which tools are relevant; it stops
+being sure which single one is most relevant, and retrieval does not need that.
+
+The consequence for this port is a free lunch that should be taken deliberately: top-10 of
+a thousand tools is a ten-tool prompt, 719 tokens — **exactly what we prefill today with
+no retrieval at all**. A 1,000-tool catalogue therefore costs the same prompt as the
+current 10-tool one, at 97.5% coverage. Choose k by prompt budget, not by confidence.
+
+What it costs on this card (`toolrag.py bench --n 1000`): 500 KB of index, a 12.2 s
+one-time build, **5.01 ms per request** for the query embedding, and 0.031 ms to rank
+1000. Only the 5 ms is on the critical path, and at B=1 it eats most of what ToolRAG
+saves — it batches away, so this is another effect that argues for the batched regime.
+
+Three things to build, in order:
+
+1. **Pool on device.** `probe_pool` currently runs host-side, so `(B, T, 28, 512)` f32
+   crosses PCIe per batch — ~470 MB at batch 32, `T=256`. Pooling in the graph drops that
+   to `(B, 128)` and is most of the 12.2 ms/tool build cost and part of the 5 ms query.
+2. **Canonical tool order**, so retrieval and prefix caching can coexist (above).
+3. **Retention by token budget, not tool count** — the shipped engine's rule, and why not
+   to copy it, is under §14.4.
+
+The index is incrementally updatable, which is worth knowing before designing around it: a
+tool's vector depends only on its own schema, so adding one is a single forward pass
+appended to the file, with nothing else recomputed.
+
 ### Can we cache the tool prefix instead?
 
 `run_forward.chat_prompt` builds

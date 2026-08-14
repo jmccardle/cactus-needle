@@ -97,7 +97,13 @@ class ToolEmbedder:
         return self.BUCKETS[-1]                  # truncate rather than recompile
 
     def embed(self, text):
-        """One L2-normalised 128-d vector for `text`."""
+        """One L2-normalised 128-d vector for `text`.
+
+        Pad cells are left in the softmax here, where `embed_many` masks them out as the
+        reference does. Measured, that is a 2e-5 difference in the resulting vector and
+        0.0001 against the binary's index -- pad positions simply do not attract probe
+        weight. Recorded so the discrepancy is not mistaken for a bug later.
+        """
         enc = self.tok.encode(text)
         ids = list(enc.ids if hasattr(enc, "ids") else enc)
         pad = self._bucket(len(ids))
@@ -111,6 +117,43 @@ class ToolEmbedder:
         w /= w.sum(0, keepdims=True)
         p = (w.T @ flat).reshape(-1) @ self.proj
         return p / np.linalg.norm(p)
+
+    def _pool(self, cells, keep):
+        """probe_pool over (B, T, L, d), masking pad positions out of the softmax."""
+        b, t, L, d = cells.shape
+        flat = cells.reshape(b, t * L, d)
+        s = (flat @ self.probes.T) / math.sqrt(d)            # (B, T*L, P)
+        s = np.where(np.repeat(keep, L, axis=1)[:, :, None] > 0, s, -np.inf)
+        w = np.exp(s - s.max(1, keepdims=True))
+        w /= w.sum(1, keepdims=True)
+        p = np.einsum("bcp,bcd->bpd", w, flat).reshape(b, -1) @ self.proj
+        return p / np.linalg.norm(p, axis=1, keepdims=True)
+
+    def embed_many(self, texts, batch=32):
+        """Embed a list of texts, bucketed by length and batched.
+
+        This is what building an index over a real catalogue needs. One tool at a time is
+        fine for ten and pointless for a thousand: the forward is the whole cost and it
+        batches, so the index build goes from N launches to N/batch.
+        """
+        enc = []
+        for t in texts:
+            e = self.tok.encode(t)
+            enc.append(list(e.ids if hasattr(e, "ids") else e))
+        out = [None] * len(texts)
+        order = sorted(range(len(enc)), key=lambda i: len(enc[i]))
+        for i in range(0, len(order), batch):
+            grp = order[i:i + batch]
+            pad = self._bucket(max(len(enc[j]) for j in grp))
+            ids = np.zeros((len(grp), pad), np.int32)
+            keep = np.zeros((len(grp), pad), np.float32)
+            for r, j in enumerate(grp):
+                n = min(len(enc[j]), pad)
+                ids[r, :n], keep[r, :n] = enc[j][:n], 1.0
+            cells = np.asarray(self._cells(self.params, self._jnp.asarray(ids)), np.float32)
+            for r, j in enumerate(grp):
+                out[j] = self._pool(cells[r:r + 1], keep[r:r + 1])[0]
+        return np.stack(out)
 
     def embed_tool(self, tool):
         """The serialisation the binary embeds: the single tool object, compact JSON.
@@ -231,6 +274,52 @@ def _probe(a):
           "sub-threshold slope, is how many tools' worth of prompt it keeps.")
 
 
+def _bench(a):
+    """What retrieval costs, split into the part you pay once and the part per request.
+
+    The two scale completely differently and quoting one number for both is how this gets
+    mis-planned: the index build is O(N) forward passes but amortises to zero, while the
+    query embedding is one short forward on the critical path of every request, ahead of
+    the prefill it is trying to shorten.
+    """
+    import jax
+    import tools_spec2 as ts
+
+    emb = ToolEmbedder()
+    tools = (ts.tools_for_prompt() * ((a.n // 10) + 1))[:a.n]
+    texts = [json.dumps(t, separators=(",", ":")) for t in tools]
+    query = ts.load_examples(limit=1)[0][1]
+
+    emb.embed(query)                                          # compile
+    emb.embed_many(texts[:a.batch], batch=a.batch)
+
+    t0 = time.perf_counter()
+    tv = emb.embed_many(texts, batch=a.batch)
+    build = time.perf_counter() - t0
+
+    lat = []
+    for _ in range(a.reps):
+        t0 = time.perf_counter()
+        q = emb.embed(query)
+        lat.append((time.perf_counter() - t0) * 1000)
+    q = emb.embed(query)
+
+    t0 = time.perf_counter()
+    for _ in range(1000):
+        retrieve(q, tv, a.k)
+    rank_ms = (time.perf_counter() - t0)
+
+    print(f"backend      {jax.devices()[0].platform}")
+    print(f"index        {a.n} tools, batch {a.batch} -> {tv.nbytes/1024:.0f} KB "
+          f"({tv.shape[1]}-d f32)")
+    print(f"build        {build*1000:8.1f} ms total, {build/a.n*1000:6.2f} ms/tool "
+          f"-- once, then cached to the index file")
+    print(f"query embed  {np.median(lat):8.2f} ms  (n={a.reps}, min {min(lat):.2f}) "
+          f"-- every request, before the prefill")
+    print(f"rank top-{a.k}   {rank_ms:8.2f} ms per 1000 calls "
+          f"-- {rank_ms:.3f} ms each, O(N*128) and not the problem")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -252,6 +341,13 @@ def main():
     p.add_argument("--query", default="set a timer for 5 minutes")
     p.add_argument("--reps", type=int, default=3)
     p.set_defaults(fn=_probe)
+
+    b = sub.add_parser("bench", help="index build vs per-request retrieval cost")
+    b.add_argument("--n", type=int, default=1000, help="catalogue size to simulate")
+    b.add_argument("--batch", type=int, default=32)
+    b.add_argument("--k", type=int, default=10)
+    b.add_argument("--reps", type=int, default=20)
+    b.set_defaults(fn=_bench)
 
     a = ap.parse_args()
     a.fn(a)

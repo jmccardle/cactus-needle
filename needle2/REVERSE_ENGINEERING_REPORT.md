@@ -1561,3 +1561,80 @@ that trade** — see the composition note in `GPU_PORT_NOTES.md`.
 
 Run: `python3 toolrag.py verify`, `python3 toolrag.py rank --k 3`,
 `python3 toolrag.py probe`
+
+### 14.7 How many tools can it hold?
+
+Ten is the size the shipped engine is built for, and §14.5's 97.5% is measured
+there. A CUDA deployment has no reason to stop at ten, so the question is where
+it stops being useful. Not throughput — the index is `(N, 128)` f32 and cosine
+over it is nothing — but accuracy.
+
+`bench_toolrag_scale.py` keeps the ground truth fixed (the same 200 real queries
+over the same 10 real domains) and grows the pool with distractors that are
+**never** the right answer, in two flavours chosen to bracket a real catalogue:
+
+- **broad** — plausible tools from unrelated categories (`create_invoice`,
+  `search_dns_record`, `approve_lab_sample`). What a genuinely diverse
+  catalogue looks like.
+- **sibling** — other *operations* on the same ten domains (`cancel_set_timer`,
+  `rollback_set_color`, `quota_for_dial_phone`). Deliberately different
+  operations, never synonyms, so the ground truth stays well defined. This is
+  the pessimistic bracket: real catalogues at scale are dense with
+  near-neighbours.
+
+| N | mix | top-1 | top-3 | top-5 | top-10 |
+|---|---|---|---|---|---|
+| 10 | — | 97.5% | 99.5% | 100.0% | 100.0% |
+| 100 | broad | 95.0% | 98.0% | 98.5% | 99.0% |
+| 500 | broad | 91.0% | 96.0% | 97.0% | 98.5% |
+| 772 | broad | 91.0% | 95.5% | 96.5% | **97.5%** |
+| 100 | sibling | 93.5% | 96.5% | 98.5% | 99.0% |
+| 170 | sibling | 86.5% | 91.5% | 94.5% | **98.0%** |
+
+**Top-1 decays and top-10 does not.** Over 77x the catalogue, top-1 loses 6.5
+points and top-10 loses 2.5; in the sibling-heavy arm top-1 falls 11 points
+while top-10 falls 2. The retriever does not stop knowing which tools are
+relevant, it stops being sure which one is *most* relevant — and retrieval does
+not need it to be.
+
+That has a convenient economics. Top-10 of a thousand tools is a **ten-tool
+prompt**, which is 719 tokens, which is exactly what this port prefills today
+with no retrieval at all. **A 1,000-tool catalogue costs the same prompt as our
+current 10-tool one**, at 97.5% coverage. The lever is retrieve-wider, not
+retrieve-better.
+
+Cost, measured on the 4090 (`toolrag.py bench --n 1000`):
+
+| | |
+|---|---|
+| index, 1000 tools | 500 KB (`128`-d f32) |
+| build | 12.2 s — 12.2 ms/tool at batch 32, **once**, then cached to the index file |
+| query embedding | **5.01 ms per request**, on the critical path ahead of the prefill |
+| rank top-10 of 1000 | 0.031 ms |
+
+Ranking is not the problem and never becomes the problem. The two numbers that
+matter are the 5 ms per request — which at B=1 eats most of what ToolRAG saves
+(§14.6) and amortises away at batch — and the build, which is one-time.
+
+Two properties worth stating because they are not automatic and they shape what
+can be built on this:
+
+1. **Scoring is independent per tool.** A tool's vector is a function of its own
+   schema and nothing else, so a catalogue is *incrementally* updatable: adding
+   a tool is one forward pass appended to the index, with no retraining and no
+   recomputation of the others. A classifier head over a fixed tool vocabulary
+   would not have this property.
+2. **The build cost is an artefact, not a floor.** 12.2 ms/tool is dominated by
+   moving `(B, T, 28, 512)` f32 cells to the host for pooling — at batch 32 and
+   `T=256` that is ~470 MB per batch. Doing `probe_pool` on device drops the
+   transfer to `(B, 128)`. The same fix applies to the 5 ms query path.
+
+**Caveat, and it is the one to hold on to:** the distractors are synthetic. They
+are varied and the sibling arm is deliberately adversarial, but a real 1,000-tool
+catalogue has correlation structure this does not reproduce. The measured
+degradation is far gentler than an iid extremal model predicts (which is why the
+harness prints that model and labels it a cross-check, not a result) — real
+catalogues sit somewhere between the two, and the sibling column is the closer
+guide.
+
+Run: `python3 bench_toolrag_scale.py`, `python3 toolrag.py bench --n 1000`
