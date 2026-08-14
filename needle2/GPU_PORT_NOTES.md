@@ -45,6 +45,12 @@ golden set). Continuous batching is the fix and is open item 1.
 
 `needle2/gpu/README.md` maps every module to the question it answers.
 
+**Decoding-side levers** (grammar jump-ahead, prompt-lookup speculation) are measured at
+the end of this file and written up in `REVERSE_ENGINEERING_REPORT.md` §11.5–§11.6. Short
+version: 1.66x combined, not the 1.92x the two factors suggest, and the grammar half is
+blocked behind a device-side mask because host masking costs as much as the whole step at
+B=256.
+
 **Two standing caveats a reader will otherwise trip on:**
 
 1. **The gate is not comparable across processes.** XLA autotunes per process and that
@@ -1587,3 +1593,74 @@ it is genuinely good at: a fast, exact, per-backend regression check.
 - This file gained a **Current state** section at the top. It is a chronological log with
   sections that later ones overturn, which is deliberate, but it meant the shipped
   configuration and numbers could only be reconstructed by reading 1,400 lines in order.
+
+---
+
+## Decoding-side levers: measured at n=200, and they do not compose the way the plan assumed
+
+The single-stream section above asks "how do we take fewer steps" and answers it with
+prompt-lookup speculation. Grammar-constrained decoding with jump-ahead is the other
+answer, and the two had never been measured against each other or together. They now
+have been, over the Needle-1 POC's 200 examples (`extract/bench_arms.py`,
+`extract/run_arms_bench.sh`; full write-up and the validity results are
+`REVERSE_ENGINEERING_REPORT.md` §11.5–§11.6, rows in `extract/arms_results_n200.jsonl`).
+
+Every forward pass is attributed to the region it was spent in, because that turns out to
+be the whole story:
+
+| arm | think | call | total | think sp | call sp | total sp |
+|---|---|---|---|---|---|---|
+| base | 28.3 | 22.9 | 51.3 | 1.00x | 1.00x | 1.00x |
+| jump-ahead | 28.3 | 9.3 | 37.7 | **1.00x** | **2.46x** | 1.36x |
+| speculation | 22.5 | 13.9 | 36.4 | **1.26x** | 1.65x | 1.41x |
+| both | 22.5 | 8.3 | 30.8 | 1.26x | 2.77x | **1.66x** |
+
+**Three things the plan did not account for.**
+
+1. **The grammar can only touch 45% of the passes.** Needle 2 emits a `<think>` block
+   before `<tool_call>`; the grammar applies only between `<tool_call>` and
+   `</tool_call>`. It does 2.46x on the region it owns and 1.00x on the rest, so 1.36x
+   end-to-end. Collapsing the tool call to a single pass would still only reach 1.75x.
+2. **Speculation and jump-ahead are 87% redundant where they overlap.** Speculation earns
+   9.0 tokens inside the tool call alone; with the grammar on that falls to 1.5, because
+   the grammar has already forced them. Complementary by region, redundant within it.
+   1.36 x 1.41 = 1.92x on paper; **1.66x measured**. Do not multiply these.
+3. **Host-side grammar masking is a net loss at every batch size**, which is what decides
+   the build order. `fill_next_token_bitmask` costs 16.7 us/row (measured, 8192 vocab,
+   10-tool tight grammar) and is O(B), while the step is strongly sublinear in B. Adding
+   the 1.37 ms round-trip that breaks the fused K-step loop:
+
+   | B | step ms | +round-trip | +mask | step cost | net at 1.66x |
+   |---|---|---|---|---|---|
+   | 1 | 1.69 | 1.37 | 0.02 | 1.82x | **0.91x** |
+   | 32 | 2.17 | 1.37 | 0.53 | 1.88x | **0.88x** |
+   | 256 | 4.30 | 1.37 | 4.28 | 2.31x | **0.72x** |
+
+   At B=256 the grammar masking alone (4.28 ms) costs as much as the entire GPU step
+   (4.30 ms). Overlapping the mask with the forward — both depend only on the token
+   committed at t-1, so they are concurrent — recovers B=256 to roughly break-even. Only
+   a device-side mask realises the 1.36x.
+
+The step-count win itself *is* batch-invariant, which was worth checking and is not
+obvious: resampling the measured per-row pass counts gives 1.36x at B=1 and 1.37x at
+B=256. Unlike batch-level EOS early exit — measured above and rejected — the grammar
+shortens every row rather than a lucky subset, so the batch maximum scales with the mean.
+
+### Revised ordering for single-stream
+
+1. **Prompt-lookup speculation.** 1.41x, output-identical, and it needs *no host state*,
+   so it composes with the fused K-step loop as it stands. Unchanged from the earlier
+   recommendation, and now measured on a real workload rather than replayed against the
+   golden set.
+2. **Grammar jump-ahead.** 1.36x alone, +0.25x on top of speculation, and blocked behind a
+   device-side mask before any of it is real. The validity result (40% -> 86% schema-valid)
+   does not depend on the speed question and may justify it on its own.
+3. **Fused mHC block**, unchanged — the only route to another order of magnitude.
+
+### A KV-cache bug, fixed
+
+`extract/bench_constrained.py` dropped one token from the KV cache before every
+jump-forward: the emitted token was not written to `hist`, so the model conditioned on
+mangled context (`"to_code":"EUR"` emitted, `"to_code":"UR"` in the cache). It survived
+this long because the grammar forces most of the payload regardless, so only the cache was
+wrong. Fixed; §11.5 records what moved (validity, not pass counts).

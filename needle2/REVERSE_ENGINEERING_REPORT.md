@@ -904,6 +904,171 @@ Both are schema-valid, so the binary's char-level matcher had no reason to rejec
 it. Worth noting, but it is one query — a claim that token-masking is *more
 accurate* than the shipped rollout design would need a real eval set, not this.
 
+### 11.5 The real eval set: n=200, and the 1.99× does not survive it
+
+§11.4 asked for a real eval set. This is it — the Needle-1 POC's 200 examples over
+10 domains (`extract/tools_spec2.py`, `extract/bench_grammar.py`,
+`extract/run_grammar_bench.sh`; rows in `extract/grammar_results_n200.jsonl`). The
+model sees all 10 tools on every query — a 719-token prompt — and the prompt is
+**identical in all three arms**, so the only variable is the grammar. Greedy, JAX CPU,
+`passes` as the cost axis, as before.
+
+| metric | stock | loose | **tight** |
+|---|---|---|---|
+| schema-valid | 40 % | 50 % | **86 %** |
+| exact match | 37 % | 41 % | **58 %** |
+| mean forward passes | 51.3 | 41.9 | **37.7** |
+| speedup | — | 1.22× | **1.36×** |
+
+**The validity result holds and is the headline**: 40 % → 86 %, against Needle 1's
+38 % → 92 %. **The 1.99× speedup does not.** At n=10 it was 1.99×; at n=200 it is
+**1.36×**. The loose arm reproduces almost exactly (1.22× here, 1.26× recorded), so
+the 10-query tight number was the outlier, not the method.
+
+#### Why: half the tokens are not the grammar's to touch
+
+Needle 2 emits a `<think>` block before `<tool_call>`, and the grammar only applies to
+the payload between `<tool_call>` and `</tool_call>`. Mean **28.3 of 51.3 passes — 55 %
+— precede the start token** and are identical in every arm (a useful internal control:
+the grammar provably touches nothing before `<tool_call>`).
+
+Splitting the two regions (pass counts from `bench_arms.py`, which attributes every
+forward to the region it was spent in):
+
+| region | stock | tight | speedup |
+|---|---|---|---|
+| before `<tool_call>` (think) | 28.3 | 28.3 | 1.00× |
+| the tool call itself | 22.9 | 9.3 | **2.46×** |
+| whole generation | 51.3 | 37.7 | 1.36× |
+
+**The mechanism does deliver >2× on the region it can reach** — 3.60× on
+`rate_product`, 3.54× on `convert_currency`, and above 2× in eight of ten domains.
+Amdahl's law on the think block is what turns 2.46× into 1.36×, and it caps the whole
+approach: even a grammar that collapsed the entire tool call into a single pass would
+only reach **1.75×** end-to-end. §11.3
+attributed the small round-1 speedup to Needle 2's single-token `<tool_call>` envelope;
+that was right as far as it went, but the think block is the larger term and was missed
+because the round-1 queries ("What is the capital of France?") barely think — think
+length runs from 0 tokens at p10 to 47 at p90.
+
+**Consequence for the port:** a 1.5–2× *end-to-end* single-stream win cannot come from
+the grammar alone. It needs the think block shortened or skipped, and that is a
+behavioural change, not a decoding one.
+
+#### `pattern` must be anchored, or the grammar makes decoding slower
+
+JSON Schema `pattern` is a *search*, not a full match. Unanchored, the first run of
+this bench came in at **0.76× — the grammar was slower than no grammar** — with 41 of
+200 generations running to the token budget:
+
+```
+"number":"8005551234's phone number: 8005551234' -> number '8005551234' (phone...
+```
+
+The regex matched the first ten characters and the grammar permitted everything after.
+`dial_phone` went to 163 passes against stock's 49 and stayed at 10 % valid. Anchoring
+every pattern (`^…$`) moved the tight arm 0.76× → 1.36×, validity 66 % → 84 %, and
+truncations 41 → 0. The unanchored rows are kept at
+`extract/grammar_results_n200_unanchored.jsonl`.
+
+The split is clean and worth remembering when writing schemas: **enums and bounded
+integers are where the win is** (`set_thermostat` 1.71×, `rate_product` 1.46×,
+`convert_currency` 1.44×, all reaching 100 % valid), while free-form value domains give
+back little (`set_waypoint` 1.17× — the same domain the Needle-1 POC measured at 1.0×).
+
+#### A KV-cache bug in the jump-forward path, found and fixed
+
+`bench_constrained.py:generate` fed only the forced run when a jump-forward fired, and
+not the token that preceded it. `nxt` was emitted into the output but never written to
+`hist` — so **one token was dropped from the KV cache before every jump-forward**, and
+the model conditioned on mangled context for the rest of the generation:
+
+```
+emitted : <tool_call>[{"name":"convert_currency",…,"from_code":"USD","to_code":"EUR"}}]
+fed/KV  :            [{"name":"vert_currency",   …,"from_code":"D",  "to_code":"UR"}}]
+```
+
+It hid because the grammar forces most of the payload regardless, so the *result* still
+looked right — validity and exact-match were being scored on output the model had
+produced from corrupted context. The fix is to lead the block with `nxt`
+(`block = [nxt] + pending`).
+
+Re-measured with the fix, this section's table moves: validity 84 % → **86 %** tight and
+42 % → **50 %** loose, exact 54 % → **58 %** and 33 % → **41 %**. **Pass counts barely
+move** (tight 37.8 → 37.7), so every speedup conclusion above is unaffected. The
+numbers recorded in §11.2 and §11.4 came from the buggy loop and should be read as
+lower bounds on validity; their pass counts stand.
+
+#### Harness notes
+
+Two changes were needed and neither touches the decode algorithm:
+
+- **`max_new` 96 → 192.** 96 truncated mid-tool-call once the think block is ~57 tokens
+  on a real query; the recorded rounds never hit this because their queries barely think.
+- **The forward is jitted and uses `gpu/model.py:forward_scan`.** The reference
+  `_forward_cached` unrolls 27 layers in Python; jitting *that* at `max_len=960` builds
+  a module LLVM cannot compile ("Cannot allocate memory", then the process dies). The
+  scan forward is the same arithmetic, is the port's shipped forward, and was checked
+  **token-identical to the eager reference on 12/12 generations across both arms** before
+  being used. It is 10–25× faster, which is what makes n=200 × 3 arms a 10-minute run.
+
+### 11.6 Jump-ahead × prompt-lookup speculation: 1.66×, not 1.92×
+
+§11.5 leaves the grammar unable to touch 55 % of the passes. `gpu/spec_lookup.py`
+measured prompt-lookup speculation at ~1.4–1.5× over the *whole* stream, think block
+included — so the obvious question is whether the two compose. They overlap in the tool
+call (both exploit tokens copied out of the `<tools>` schema in the prompt), so their
+speedups must not be multiplied.
+
+`extract/bench_arms.py` runs the 2×2 with both mechanisms toggleable and attributes every
+forward pass to the region it was spent in. Same 200 examples, tight schema, greedy,
+`n=1`/`k=8` lookup. Rows in `extract/arms_results_n200.jsonl`.
+
+| arm | think | call | total | think sp | call sp | **total sp** |
+|---|---|---|---|---|---|---|
+| base | 28.3 | 22.9 | 51.3 | 1.00× | 1.00× | 1.00× |
+| jump | 28.3 | 9.3 | 37.7 | **1.00×** | **2.46×** | 1.36× |
+| spec | 22.5 | 13.9 | 36.4 | **1.26×** | 1.65× | 1.41× |
+| both | 22.5 | 8.3 | 30.8 | 1.26× | 2.77× | **1.66×** |
+
+**1.66×, against 1.92× if they were multiplicative — 87 % of the product.**
+
+#### Where the overlap is, measured directly
+
+Counting the tokens each mechanism earns per generation says it better than the ratios:
+
+| arm | forced (call) | accepted (think) | accepted (call) |
+|---|---|---|---|
+| jump | 13.9 | 0.0 | 0.0 |
+| spec | 0.0 | 5.8 | 9.0 |
+| both | 13.5 | 5.8 | **1.5** |
+
+Speculation earns 9.0 tokens in the tool call on its own; with the grammar on that
+collapses to **1.5**, because the grammar has already forced those tokens. The two are
+near-perfectly **complementary by region and near-perfectly redundant within the tool
+call**. Speculation's entire surviving contribution is the 5.8 tokens it recovers from
+the think block — which is the only reason `both` beats `jump` at all.
+
+`both` is also slightly *better* than `jump` inside the call (2.77× vs 2.46×): lookup
+picks up value tokens the grammar leaves free, e.g. `schedule_event` 2.30× → 3.20×.
+
+#### Both are lossless, and the harness checks it
+
+A forced token has one legal value; a proposed token is kept only where it equals what
+the model would have produced anyway. So speculation cannot change the output, while the
+grammar is *supposed* to. The invariants are therefore `spec == base` and `both == jump`,
+not "all four agree" — `report` checks both, and they hold token-for-token across all 200
+prompts.
+
+#### What this means for single-stream
+
+1.66× is the decoding-side ceiling on this workload, and only the speculation half
+touches the think block. Composed with the landed Pallas Sinkhorn, 592 tok/s → ~985 —
+**conditional on keeping the host off the critical path**, which is the binding
+constraint, not the pass count. See the batch analysis: at B=256 host masking costs
+4.27 ms against a 4.30 ms step, so the grammar half needs a device-side mask before any
+of this is real. Speculation has no such problem — it needs no host state at all.
+
 ---
 
 ## 12. Performance: Needle 1 vs Needle 2

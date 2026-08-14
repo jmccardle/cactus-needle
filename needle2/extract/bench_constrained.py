@@ -120,13 +120,23 @@ class Runner:
                         pending = ff                       # jump-forward: no forward pass
 
             if pending:
+                # The block must lead with `nxt`. `nxt` was emitted but not yet fed --
+                # feeding only the forced run drops it from the KV cache, and the model
+                # then conditions on mangled context for the rest of the generation:
+                #   emitted  <tool_call>[{"name":"convert_currency",..,"to_code":"EUR"}}]
+                #   fed                 [{"name":"vert_currency",..,"to_code":"UR"}}]
+                # one token lost before every jump-forward. It hid for so long because
+                # the grammar forces most of the output regardless, so the *result* still
+                # looked right; only the cache was wrong.
+                block = [nxt] + list(pending)
                 for t in pending:
                     m.consume_token(t)
-                    hist[0, pos] = t
-                    hv[0, pos] = True
-                    pos += 1
                     out.append(t)
-                logits, kc, vc = self._fwd(pending, kc, vc, pos - len(pending),
+                for i, t in enumerate(block):
+                    hist[0, pos + i] = t
+                    hv[0, pos + i] = True
+                pos += len(block)
+                logits, kc, vc = self._fwd(block, kc, vc, pos - len(block),
                                            cos, sin, hist, hv)
                 passes += 1
             else:

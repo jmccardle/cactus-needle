@@ -29,7 +29,7 @@ confusing the two will send you to the wrong files.
 | what | 26M encoder-decoder (12 enc / 8 dec), no FFN | 43.63M **decoder-only**, 27 layers, d=512, 8Q/4KV |
 | extras | contrastive head, gated residuals | mHC 4-lane residual + Sinkhorn, Engram n-gram memory, Hadamard MLP, CQ 2/3/4-bit weights |
 | provenance | upstream source + released weights | **reverse-engineered from a shipped Cactus binary**; reference is `upstream/v2` @ `741ee89` |
-| status | as documented below | CUDA port, 592 tok/s single-stream, 59.5k tok/s at B=256 |
+| status | as documented below | CUDA port, 592 tok/s single-stream, 59.5k tok/s at B=256; grammar-constrained decoding 40% → 86% schema-valid |
 
 Needle 2 has its own documentation and does not follow the conventions below:
 
@@ -39,6 +39,10 @@ Needle 2 has its own documentation and does not follow the conventions below:
   state" section**; the rest is chronological and contains results that later sections
   overturn.
 - `needle2/gpu/README.md` — question → module map for the port.
+- Grammar-constrained decoding and speculation live in `needle2/extract/`
+  (`bench_grammar.py`, `bench_arms.py`) and are written up in
+  `REVERSE_ENGINEERING_REPORT.md` §11. Note §11.5's warning about unanchored JSON-Schema
+  `pattern`, which makes the grammar *slower* than no grammar.
 
 The two share this repo and a name, and nothing else. Weights, tokenizer vocabulary
 (8192 for Needle 2), architecture, and training pipeline are all different. `needle/`'s CLI,
