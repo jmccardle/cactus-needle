@@ -1,26 +1,24 @@
 [project]
-name = "needle"
-version = "0.1.0"
-requires-python = ">=3.11"
+name = "cactus-needle"
+version = "2.0.0"
+description = "A 14MB foundation tool-calling model for tiny devices: inference, LoRA finetuning, and build."
+requires-python = ">=3.9"
+readme = "README.md"
+license = { text = "Apache-2.0" }
 dependencies = [
+    "huggingface_hub",
+    "numpy",
     "jax",
     "jaxlib",
-    "flax",
+    "flax>=0.10.2",
     "optax",
-    "datasets",
-    "huggingface_hub",
-    "transformers",
-    "wandb",
     "sentencepiece",
-    "scipy",
-    "gcsfs",
-    "tqdm",
-    "google-genai",
 ]
 
 [project.optional-dependencies]
-tpu = ["jax[tpu]"]
 gpu = ["jax[cuda12]"]
+metal = ["jax==0.4.38", "jaxlib==0.4.38", "jax-metal", "flax==0.10.2", "optax==0.2.4"]
+test = ["pytest", "pydantic"]
 
 [project.scripts]
 needle = "needle.cli:main"
@@ -28,6 +26,14 @@ needle = "needle.cli:main"
 [tool.setuptools.packages.find]
 include = ["needle*"]
 
+[tool.setuptools.package-data]
+"needle.model" = ["*.model", "*.vocab"]
+"needle.playground" = ["index.html", "app.js", "style.css"]
+
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: end-to-end JAX build/finetune tests (init a tiny model)"]

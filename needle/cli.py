@@ -37,8 +37,6 @@ def _install_xla_log_filter():
         return
     _log_filter_installed = True
 
-    # 1. Dup the original stderr fd; rebind Python's sys.stderr to it so
-    #    all Python-level writes bypass the pipe.
     py_stderr_fd = os.dup(2)
     try:
         sys.stderr.flush()
@@ -47,12 +45,8 @@ def _install_xla_log_filter():
     sys.stderr = os.fdopen(py_stderr_fd, "w", encoding="utf-8",
                            errors="replace", buffering=1)
 
-    # 2. Dup another copy for the filter thread to write filtered C-level
-    #    output to.
-    out_fd = os.dup(2)  # before dup2 below, fd 2 is still the real terminal
+    out_fd = os.dup(2) 
 
-    # 3. Redirect fd 2 to the write end of a new pipe. All C-level writes
-    #    from XLA now land in the pipe.
     r_fd, w_fd = os.pipe()
     os.dup2(w_fd, 2)
     os.close(w_fd)
@@ -98,7 +92,6 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 os.environ.setdefault("GRPC_VERBOSITY", "ERROR")
 _install_xla_log_filter()
 
-from .dataset.tokenizer import DEFAULT_MAX_ENC_LEN, DEFAULT_MAX_DEC_LEN, DEFAULT_MAX_GEN_LEN
 
 
 def main():
@@ -108,88 +101,6 @@ def main():
 
     parser = argparse.ArgumentParser(prog="needle", add_help=False)
     sub = parser.add_subparsers(dest="command")
-
-    p = sub.add_parser("train", add_help=False)
-    p.add_argument("--name", type=str, default="baseline",
-                   help="Experiment name for checkpoints and wandb (default: baseline)")
-    p.add_argument("--checkpoint", type=str, default=None,
-                   help="Full resume: adopts checkpoint's config and step counter")
-    p.add_argument("--init-from", type=str, default=None,
-                   help="Initialize params from a pretrained base on HF "
-                        "(e.g. needle_base.pkl). Uses CLI config; partial-loads "
-                        "matching params, random-inits the rest.")
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--batch-size", type=int, default=64)
-    p.add_argument("--lr", type=float, default=3e-5)
-    p.add_argument("--muon-lr", type=float, default=0.02)
-    p.add_argument("--d-model", type=int, default=512)
-    p.add_argument("--num-heads", type=int, default=8)
-    p.add_argument("--num-kv-heads", type=int, default=4)
-    p.add_argument("--num-layers", type=int, default=12)
-    p.add_argument("--num-dec-layers", type=int, default=8)
-    p.add_argument("--max-enc-len", type=int, default=DEFAULT_MAX_ENC_LEN)
-    p.add_argument("--max-dec-len", type=int, default=DEFAULT_MAX_DEC_LEN)
-    p.add_argument("--max-samples", type=int, default=None)
-    p.add_argument("--warmup-ratio", type=float, default=0.05)
-    p.add_argument("--decay-ratio", type=float, default=0.05)
-    p.add_argument("--wandb", action="store_true")
-    p.add_argument("--dtype", type=str, default="bfloat16", choices=["float32", "bfloat16"])
-    p.add_argument("--checkpoint-dir", type=str, default="checkpoints")
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--eval-every", type=int, default=1000)
-    p.add_argument("--max-eval-samples", type=int, default=5000)
-    p.add_argument("--contrastive-weight", type=float, default=0.1,
-                   help="Weight for CLIP-style contrastive loss (default: 0.1)")
-    p.add_argument("--contrastive-dim", type=int, default=128,
-                   help="Dimension of contrastive projection head (default: 128)")
-    p.add_argument("--w-name", type=float, default=2.0,
-                   help="Loss weight for tool name tokens (default: 2.0)")
-    p.add_argument("--w-value", type=float, default=4.0,
-                   help="Loss weight for argument value tokens (default: 4.0)")
-    p.add_argument("--w-key", type=float, default=1.5,
-                   help="Loss weight for argument key tokens (default: 1.5)")
-
-    p = sub.add_parser("pretrain", add_help=False)
-    p.add_argument("--name", type=str, default="pretrain",
-                   help="Experiment name for wandb (default: pretrain)")
-    p.add_argument("--checkpoint", type=str, default=None,
-                   help="Resume from checkpoint (e.g. checkpoints/needle_base.pkl)")
-    p.add_argument("--resume-step", type=int, default=None,
-                   help="Override resume step (skip this many batches)")
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--batch-size", type=int, default=128)
-    p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--muon-lr", type=float, default=0.02)
-    p.add_argument("--d-model", type=int, default=512)
-    p.add_argument("--num-heads", type=int, default=8)
-    p.add_argument("--num-kv-heads", type=int, default=4)
-    p.add_argument("--num-layers", type=int, default=12)
-    p.add_argument("--num-dec-layers", type=int, default=8)
-    p.add_argument("--max-enc-len", type=int, default=DEFAULT_MAX_ENC_LEN)
-    p.add_argument("--max-dec-len", type=int, default=DEFAULT_MAX_DEC_LEN)
-    p.add_argument("--warmup-ratio", type=float, default=0.05)
-    p.add_argument("--decay-ratio", type=float, default=0.05)
-    p.add_argument("--wandb", action="store_true")
-    p.add_argument("--dtype", type=str, default="bfloat16", choices=["float32", "bfloat16"])
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--max-steps", type=int, default=None,
-                   help="Stop after N steps (default: full epoch)")
-    p.add_argument("--save-every", type=int, default=1000,
-                   help="Save and upload checkpoint every N steps (default: 1000)")
-    p.add_argument("--checkpoint-dir", type=str, default="checkpoints")
-
-    p = sub.add_parser("tokenize", add_help=False)
-    p.add_argument("--max-samples", type=int, default=None,
-                   help="Limit samples per split (for dev/test)")
-    p.add_argument("--max-enc-len", type=int, default=DEFAULT_MAX_ENC_LEN,
-                   help=f"Max encoder sequence length (default: {DEFAULT_MAX_ENC_LEN})")
-    p.add_argument("--max-dec-len", type=int, default=DEFAULT_MAX_DEC_LEN,
-                   help=f"Max decoder sequence length (default: {DEFAULT_MAX_DEC_LEN})")
-    p.add_argument("--shuffle-tools", action=argparse.BooleanOptionalAction, default=True,
-                   help="Shuffle tool order in encoder input (default: True)")
-    p.add_argument("--max-tool-len", type=int, default=256,
-                   help="Max token length for individual tool descriptions (default: 256)")
-
     p = sub.add_parser("run", add_help=False)
     p.add_argument("--checkpoint", type=str, required=True)
     p.add_argument("--query", type=str, default=None, help="Query text for tool-call generation")
@@ -199,102 +110,49 @@ def main():
     p.add_argument("--no-constrained", action="store_true",
                    help="Disable grammar-constrained decoding for tool names/arg keys")
 
-    p = sub.add_parser("eval", add_help=False)
-    p.add_argument("--checkpoint", type=str, required=True)
-    p.add_argument("--batch-size", type=int, default=32)
-    p.add_argument("--max-eval-samples", type=int, default=5000)
-    p.add_argument("--max-enc-len", type=int, default=DEFAULT_MAX_ENC_LEN)
-    p.add_argument("--max-dec-len", type=int, default=DEFAULT_MAX_DEC_LEN)
-    p.add_argument("--max-gen-len", type=int, default=DEFAULT_MAX_GEN_LEN)
-    p.add_argument("--tool-call-samples", type=int, default=200,
-                   help="Samples for tool-call accuracy eval (default: 200)")
-    p.add_argument("--throughput-runs", type=int, default=10)
-    p.add_argument("--no-constrained", action="store_true",
-                   help="Disable grammar-constrained decoding for tool names/arg keys")
-
-    p = sub.add_parser("generate-data", add_help=False)
-    p.add_argument("--num-samples", type=int, default=500, help="Number of samples to generate")
-    p.add_argument("--batch-size", type=int, default=25, help="Examples per Gemini call")
-    p.add_argument("--workers", type=int, default=8, help="Parallel Gemini calls")
-    p.add_argument("--model", type=str, default=None, help="Gemini model override")
-    p.add_argument("--dry-run", action="store_true", help="Generate only, skip save and upload")
-    p.add_argument("--output-jsonl", type=str, default=None, help="Also save raw generations to JSONL")
-    p.add_argument("--upload-every", type=int, default=None, help="Merge+upload every N samples")
-
-    p = sub.add_parser("evaluate", add_help=False)
-    p.add_argument("--checkpoint", type=str, required=True)
-    p.add_argument("--benchmarks", type=str, nargs="*",
-                   choices=["wikitext2", "lambada", "hellaswag", "arc_easy"])
-    p.add_argument("--max-samples", type=int, default=500)
-
     p = sub.add_parser("finetune", add_help=False)
     p.add_argument("jsonl_path", type=str, help="Path to JSONL training data")
     p.add_argument("--checkpoint", type=str, default=None,
                    help="Base model checkpoint (auto-downloads from HuggingFace if omitted)")
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--epochs", type=int, default=3)
+    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--lora-rank", type=int, default=16, help="LoRA adapter rank (default: 16)")
+    p.add_argument("--lora-alpha", type=float, default=32.0, help="LoRA scaling alpha (default: 32)")
+    p.add_argument("--max-len", type=int, default=1024, help="Max training sequence length")
+    p.add_argument("--val-split", type=float, default=0.1,
+                   help="Fraction of examples held out for validation (0 disables)")
+    p.add_argument("--generate", type=int, default=0,
+                   help="Generate N extra examples via OpenRouter before training (0 = off)")
+    p.add_argument("--model", type=str, default="deepseek/deepseek-v4-flash",
+                   help="OpenRouter model for --generate")
+    p.add_argument("--workers", type=int, default=8,
+                   help="Concurrent OpenRouter requests when generating (default: 8)")
     p.add_argument("--checkpoint-dir", type=str, default="checkpoints")
-    p.add_argument("--cache-dir", type=str, default=None)
-    p.add_argument("--max-enc-len", type=int, default=None)
-    p.add_argument("--max-dec-len", type=int, default=None)
+    p.add_argument("--out", type=str, default=None, help="Output adapter path (.pkl)")
+
+    p = sub.add_parser("generate-data", add_help=False)
+    p.add_argument("--tools", type=str, default=None, help="Tool schemas JSON to seed generation")
+    p.add_argument("--augment", type=str, default=None, help="Existing JSONL to expand")
+    p.add_argument("--num-samples", type=int, default=100)
+    p.add_argument("--batch-size", type=int, default=25)
+    p.add_argument("--workers", type=int, default=16,
+                   help="Concurrent OpenRouter requests (default: 16)")
+    p.add_argument("--model", type=str, default="deepseek/deepseek-v4-flash")
+    p.add_argument("--output", type=str, default=None)
+
+    p = sub.add_parser("build", add_help=False)
+    p.add_argument("checkpoint", type=str, help="Base checkpoint (.pkl) to export")
+    p.add_argument("--lora", type=str, default=None, help="LoRA adapter to merge before export")
+    p.add_argument("--out", type=str, default=None, help="Output .cact path")
+    p.add_argument("--upload", action="store_true", help="Push the .cact to $NEEDLE_HF_REPO")
+    p.add_argument("--bits", type=str, default=None, choices=["2", "4"])
 
     p = sub.add_parser("playground", add_help=False)
-    p.add_argument("--checkpoint", type=str, default=None)
+    p.add_argument("--weights", type=str, default=None,
+                   help="Tuned .cact to serve (defaults to the base model from HuggingFace)")
     p.add_argument("--port", type=int, default=7860)
     p.add_argument("--host", type=str, default="127.0.0.1")
-
-    p = sub.add_parser("tpu", add_help=False)
-    tpu_sub = p.add_subparsers(dest="tpu_action")
-
-    tp = tpu_sub.add_parser("create", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--type", dest="accel_type", type=str, default="v6e-8")
-    tp.add_argument("--version", type=str, default=None,
-                    help="Software version (auto-detected from --type if omitted)")
-    tp.add_argument("--preemptible", action="store_true", default=False,
-                    help="Create a preemptible (spot) TPU VM")
-
-    tp = tpu_sub.add_parser("connect", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tp = tpu_sub.add_parser("setup", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tp = tpu_sub.add_parser("sync", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tp = tpu_sub.add_parser("train", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-    tp.add_argument("train_args", nargs=argparse.REMAINDER,
-                    help="Extra args passed to needle train")
-
-    tp = tpu_sub.add_parser("pretrain", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-    tp.add_argument("train_args", nargs=argparse.REMAINDER,
-                    help="Extra args passed to needle pretrain")
-
-    tp = tpu_sub.add_parser("claude", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tp = tpu_sub.add_parser("stop", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tp = tpu_sub.add_parser("start", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tp = tpu_sub.add_parser("delete", add_help=False)
-    tp.add_argument("name", type=str)
-    tp.add_argument("--zone", type=str, default=None)
-
-    tpu_sub.add_parser("list", add_help=False)
 
     args = parser.parse_args()
 
@@ -302,40 +160,18 @@ def main():
         print(HELP)
         sys.exit(0)
 
-    if args.command == "tokenize":
-        from .dataset.tokenize import tokenize
-        tokenize(args)
-    elif args.command == "pretrain":
-        import jax
-        if os.path.exists("/dev/accel0"):
-            jax.distributed.initialize()
-        from .training.pretrain import pretrain
-        pretrain(args)
-    elif args.command == "train":
-        import jax
-        if os.path.exists("/dev/accel0"):
-            jax.distributed.initialize()
-        from .training.train import train
-        train(args)
-    elif args.command == "run":
+    if args.command == "run":
         from .model.run import main as run_main
         run_main(args)
-    elif args.command == "eval":
-        from .training.eval import main as eval_main_fn
-        eval_main_fn(args)
-    elif args.command == "generate-data":
-        from .dataset.generate import main as gendata_main, MODEL as _MODEL, UPLOAD_EVERY as _UE
-        if args.model is None:
-            args.model = _MODEL
-        if args.upload_every is None:
-            args.upload_every = _UE
-        gendata_main(args)
     elif args.command == "finetune":
-        from .training.finetune import finetune_local
+        from .model.finetune import finetune_local
         finetune_local(args)
+    elif args.command == "generate-data":
+        from .model.finetune import generate_main
+        generate_main(args)
+    elif args.command == "build":
+        from .model.finetune import build_main
+        build_main(args)
     elif args.command == "playground":
-        from .ui.server import main as ui_main
-        ui_main(args)
-    elif args.command == "tpu":
-        from .utils.tpu import tpu_dispatch
-        tpu_dispatch(args)
+        from .playground.server import main as playground_main
+        playground_main(args)

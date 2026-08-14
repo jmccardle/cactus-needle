@@ -108,3 +108,6 @@ needle2/.notes.txt.swp
 # compare_outputs.py generate-pass artifacts (~130 KB per arm); regenerate with
 # `needle2/gpu/compare_outputs.py gen`. Results are recorded in GPU_PORT_NOTES.md.
 needle2/extract/compare_outputs/
+*.vocab 
+*.model
+*.cact
